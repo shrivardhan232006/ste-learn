@@ -1,0 +1,1 @@
+{"title": "How the Frigate GenAI and chat pipeline works", "short": "Frigate GenAI", "summary": "How Frigate builds model context, runs the tool-call loop, talks to each provider, and where the input tokens go.", "date": "2026-12-01", "level": "Advanced", "minutes": 60, "tags": ["frigate", "llm", "tool calling", "prompt engineering", "tokens"]}

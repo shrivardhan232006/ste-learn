@@ -1,0 +1,797 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Frigate GenAI · STE Study Manual</title>
+<meta name="description" content="How Frigate builds model context, runs the tool-call loop, talks to each provider, and where the input tokens go.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M7 9 L25 6 L27 24 L5 26 Z' fill='%23fbeae3' stroke='%23d97757' stroke-width='2.5' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="../../assets/manual.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" defer></script>
+<script src="../../assets/manual.js" defer></script>
+<style>
+  /* page-only: small helpers for diagrams */
+  svg .lbl { font: 600 15px var(--sans); fill: var(--ink); }
+  svg .sm { font: 500 12.5px var(--sans); fill: var(--muted); }
+  svg .code { font: 500 12.5px var(--mono); fill: var(--ink); }
+  svg .code-a { font: 600 12.5px var(--mono); fill: var(--accent-ink); }
+  svg .box { fill: var(--panel); stroke: var(--line-2); stroke-width: 2; }
+  svg .box-a { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2; }
+  svg .box-b { fill: var(--blue-soft); stroke: var(--blue); stroke-width: 2; }
+  svg .wire { stroke: var(--muted); stroke-width: 2; fill: none; }
+  svg .wire-a { stroke: var(--accent); stroke-width: 2.5; fill: none; }
+  svg .wire-b { stroke: var(--blue); stroke-width: 2.5; fill: none; }
+  svg .dash { stroke-dasharray: 6 5; }
+  main p code, main li code { overflow-wrap: anywhere; }
+  .legend-row { display:flex; flex-wrap:wrap; gap:14px; font-size:14px; color:var(--muted); margin:10px 22px 0; }
+  .legend-row i { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:6px; vertical-align:-1px; }
+</style>
+</head>
+<body>
+<div class="scrim"></div>
+
+<header class="topbar">
+  <a class="brand" href="../../">
+    <svg viewBox="0 0 42 42" aria-hidden="true">
+      <rect x="6" y="9" width="30" height="22" rx="6" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2.5"/>
+      <path d="M13 31 L11 37 L19 31" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round"/>
+      <g fill="var(--accent)"><circle cx="15" cy="20" r="2.2"/><circle cx="21" cy="20" r="2.2"/><circle cx="27" cy="20" r="2.2"/></g>
+    </svg>
+    <span class="brand-title">Frigate GenAI</span>
+  </a>
+  <button class="icon-btn" data-action="menu" aria-label="Open contents">Contents</button>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" aria-label="Contents">
+    <a class="brand" href="../../" title="All lessons">
+      <svg viewBox="0 0 42 42" aria-hidden="true">
+        <rect x="6" y="9" width="30" height="22" rx="6" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2.5"/>
+        <path d="M13 31 L11 37 L19 31" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round"/>
+        <g fill="var(--accent)"><circle cx="15" cy="20" r="2.2"/><circle cx="21" cy="20" r="2.2"/><circle cx="27" cy="20" r="2.2"/></g>
+      </svg>
+      <div>
+        <div class="brand-title">Frigate GenAI</div>
+        <div class="brand-sub">Study manual · Rev 1</div>
+      </div>
+    </a>
+
+    <nav><ol class="toc"></ol></nav>
+
+    <div class="progress-card" aria-live="polite">
+      <div class="row"><span>Learning checklist</span><span class="count">0 / 0</span></div>
+      <div class="bar"><i></i></div>
+    </div>
+
+    <div class="side-tools">
+      <button class="icon-btn" data-action="theme" type="button">Theme</button>
+      <button class="icon-btn" data-action="reset" type="button">Reset</button>
+      <a class="icon-btn" href="../../" style="text-decoration:none">All lessons</a>
+    </div>
+
+    <p class="side-note">Written in ASD-STE100 Simplified Technical English. Source: the Frigate source code (dev branch) and provider documentation, 1 December 2026.</p>
+  </aside>
+
+  <div class="content">
+  <main>
+
+    <p class="eyebrow">Study manual · ASD-STE100 style · DEC 2026</p>
+    <h1>How the Frigate GenAI and chat pipeline works</h1>
+    <p class="lede">This manual follows one question from the chat box to the model and back. It shows how Frigate builds the context, how the model asks for tools, and how Frigate runs them. It also shows the other GenAI features and where the input tokens go. Each chapter starts with its main point and ends with a check-in.</p>
+
+    <ul class="chips">
+      <li class="chip">Level: <b>Advanced</b></li>
+      <li class="chip">Time: <b>60 min</b></li>
+      <li class="chip">Goal: <b>Read and change the pipeline with confidence</b></li>
+    </ul>
+
+    <div class="key-idea">
+      <span class="label">The one idea</span>
+      <p class="big">On each model call, Frigate sends the system prompt, all tool definitions, and the full message history again, because the server keeps no chat state.</p>
+    </div>
+
+    <!-- ===================== 1. SUMMARY ===================== -->
+    <section class="chapter" id="summary" data-short="Summary">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Summary</h2>
+      <p>Frigate uses large language models for five features. The chat feature is the most complex because the model can call Frigate functions. A <dfn data-term="client manager">client manager</dfn> connects each feature to one <dfn data-term="GenAI provider">GenAI provider</dfn>. A provider <dfn data-term="plugin">plugin</dfn> changes one shared message format into the format of each vendor. One module, <code>frigate/genai/prompts.py</code>, holds all prompts and all tool definitions.</p>
+      <ul>
+        <li>The chat API is a loop. It calls the model, runs the tools that the model asks for, adds the results, and calls the model again.</li>
+        <li>The browser stores the conversation. It sends the full chain back on each turn, and the server keeps nothing.</li>
+        <li>Tools that change state stop the loop. The user must approve them before Frigate runs them.</li>
+        <li>Review descriptions, object descriptions, summaries, and the camera watch job use the same clients but simpler request shapes.</li>
+        <li>Each model call sends approximately 2,300 tokens of tool definitions and 550–800 tokens of system prompt before the history starts.</li>
+      </ul>
+    </section>
+
+    <!-- ===================== 2. THE PARTS ===================== -->
+    <section class="chapter" id="parts" data-short="The parts">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>The parts and how they connect</h2>
+      <p>Frigate keeps transport, prompts, and features in different layers. This lets one feature use any vendor without a change to the feature code.</p>
+      <p>The configuration has one or more <code>genai</code> entries. Each entry names a provider, a model, and a list of <dfn data-term="role">roles</dfn>. The four roles are <code>chat</code>, <code>descriptions</code>, <code>embeddings</code>, and <code>transcribe</code>. The client manager maps each role to one entry. It makes the client only when a feature first asks for that role.</p>
+
+      <figure class="numbered">
+        <div class="frame pad">
+          <svg viewBox="0 0 820 452" role="img" aria-labelledby="f1t">
+            <title id="f1t">Block diagram: features on the left use the client manager, which gives a GenAI client, which uses one of five provider plugins.</title>
+            <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--accent)"/></marker>
+            <marker id="arm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--muted)"/></marker></defs>
+            <!-- prompts module -->
+            <rect x="20" y="16" width="250" height="58" rx="12" class="box-b"/>
+            <text x="145" y="42" text-anchor="middle" class="lbl">prompts.py</text>
+            <text x="145" y="62" text-anchor="middle" class="sm">prompts · tool definitions · schemas</text>
+            <!-- features -->
+            <text x="20" y="108" class="sm">FEATURES (CALLERS)</text>
+            <g>
+              <rect x="20" y="118" width="290" height="44" rx="10" class="box-a"/><text x="36" y="145" class="lbl">Chat API</text><text x="294" y="145" text-anchor="end" class="code-a">chat</text>
+              <rect x="20" y="170" width="290" height="40" rx="10" class="box"/><text x="36" y="195" class="lbl">Review descriptions</text><text x="294" y="195" text-anchor="end" class="code">descriptions</text>
+              <rect x="20" y="218" width="290" height="40" rx="10" class="box"/><text x="36" y="243" class="lbl">Object descriptions</text><text x="294" y="243" text-anchor="end" class="code">descriptions</text>
+              <rect x="20" y="266" width="290" height="40" rx="10" class="box"/><text x="36" y="291" class="lbl">Review summary</text><text x="294" y="291" text-anchor="end" class="code">descriptions</text>
+              <rect x="20" y="314" width="290" height="40" rx="10" class="box"/><text x="36" y="339" class="lbl">Camera watch job</text><text x="294" y="339" text-anchor="end" class="code">chat</text>
+              <rect x="20" y="362" width="290" height="40" rx="10" class="box"/><text x="36" y="387" class="lbl">Semantic search</text><text x="294" y="387" text-anchor="end" class="code">embeddings</text>
+            </g>
+            <path d="M145 74 V112" class="wire-b dash"/>
+            <!-- manager -->
+            <rect x="350" y="170" width="170" height="96" rx="14" class="box"/>
+            <text x="435" y="204" text-anchor="middle" class="lbl">Client manager</text>
+            <text x="435" y="226" text-anchor="middle" class="sm">role → config entry</text>
+            <text x="435" y="246" text-anchor="middle" class="sm">lazy create · retry 60 s</text>
+            <path d="M310 140 C330 140 330 200 348 205" class="wire" marker-end="url(#arm)"/>
+            <path d="M310 238 H348" class="wire" marker-end="url(#arm)"/>
+            <path d="M310 334 C330 334 330 250 348 245" class="wire" marker-end="url(#arm)"/>
+            <!-- client -->
+            <rect x="560" y="150" width="240" height="136" rx="14" class="box-a"/>
+            <text x="680" y="180" text-anchor="middle" class="lbl">GenAIClient</text>
+            <text x="580" y="206" class="code">_send()</text>
+            <text x="580" y="226" class="code">chat_with_tools()</text>
+            <text x="580" y="246" class="code">chat_with_tools_stream()</text>
+            <text x="580" y="266" class="code">embed() · transcribe()</text>
+            <path d="M520 218 H556" class="wire-a" marker-end="url(#ar)"/>
+            <!-- plugins -->
+            <text x="560" y="318" class="sm">PROVIDER PLUGINS</text>
+            <g class="code">
+              <rect x="560" y="328" width="112" height="32" rx="8" class="box"/><text x="616" y="349" text-anchor="middle">openai</text>
+              <rect x="688" y="328" width="112" height="32" rx="8" class="box"/><text x="744" y="349" text-anchor="middle">azure-openai</text>
+              <rect x="560" y="368" width="112" height="32" rx="8" class="box"/><text x="616" y="389" text-anchor="middle">gemini</text>
+              <rect x="688" y="368" width="112" height="32" rx="8" class="box"/><text x="744" y="389" text-anchor="middle">ollama</text>
+              <rect x="624" y="408" width="112" height="32" rx="8" class="box"/><text x="680" y="429" text-anchor="middle">llama_cpp</text>
+            </g>
+            <path d="M680 286 V322" class="wire dash"/>
+            <g class="callout-num" transform="translate(350 170)"><circle r="14"/><text>1</text></g>
+            <g class="callout-num" transform="translate(560 150)"><circle r="14"/><text>2</text></g>
+            <g class="callout-num" transform="translate(20 16)"><circle r="14"/><text>3</text></g>
+          </svg>
+        </div>
+        <figcaption>The three layers. (1) The client manager maps a role to a configuration entry. (2) The client gives every feature the same methods. (3) The prompts module builds all text that goes to the model. The code is in <code>frigate/genai/</code>.</figcaption>
+      </figure>
+
+      <h3>The client interface</h3>
+      <p>Every plugin extends the base class <code>GenAIClient</code> in <code>frigate/genai/__init__.py</code>. A decorator, <code>@register_genai_provider</code>, adds the class to a registry. The manager loads all plugin files when the configuration loads.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Method</th><th>Used by</th><th>What it does</th></tr></thead>
+        <tbody>
+          <tr><td><code>_send(prompt, images, response_format)</code></td><td>Descriptions, summary</td><td>Sends one user message with text and images. It returns text or nothing.</td></tr>
+          <tr><td><code>chat_with_tools(messages, tools)</code></td><td>Chat, camera watch</td><td>Sends a message list. It returns content, reasoning, tool calls, and a finish reason.</td></tr>
+          <tr><td><code>chat_with_tools_stream(...)</code></td><td>Chat with stream on</td><td>Gives the same result as small events while the model writes.</td></tr>
+          <tr><td><code>estimate_image_tokens(w, h)</code></td><td>Review frame budget</td><td>Asks the server for the true cost of one image. If that fails, it uses pixels ÷ 1250.</td></tr>
+          <tr><td><code>get_context_size()</code></td><td>Review frame budget</td><td>Gives the <dfn data-term="context window">context window</dfn> of the model in tokens.</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="callout note">
+        <span class="tag">Note</span>
+        <div><p>If the provider is offline when Frigate starts, the client keeps no provider. On the next request, <code>ensure_provider()</code> tries again, but not more than one time in 60 seconds.</p></div>
+      </div>
+
+      <div class="check" data-answer="c">
+        <span class="label">Check-in · The parts</span>
+        <p class="q">You set the <code>chat</code> role on an Ollama entry and the <code>descriptions</code> role on an OpenAI entry. Which client does the camera watch job use?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>The OpenAI client, because the job sends images</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>Both clients, one for each frame</span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>The Ollama client, because the job uses the chat role</span></button>
+        </div>
+        <div class="why"><p>The watch job reads <code>genai_manager.chat_client</code>. The role decides the client, not the content of the request. Images alone do not move a request to the descriptions client.</p></div>
+      </div>
+    </section>
+
+    <!-- ===================== 3. CONTEXT ===================== -->
+    <section class="chapter" id="context" data-short="Context building">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>How Frigate builds the context</h2>
+      <p>Each chat call sends three things: the tool definitions, a <dfn data-term="system prompt">system prompt</dfn>, and the <dfn data-term="conversation chain">conversation chain</dfn>. The browser owns the chain. The server builds the system prompt only one time, on the first turn.</p>
+
+      <figure class="numbered">
+        <div class="frame pad">
+          <svg viewBox="0 0 820 470" role="img" aria-labelledby="f2t">
+            <title id="f2t">Message stack of one chat request, with the tool list beside it and the replay loop to the browser.</title>
+            <defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--accent)"/></marker></defs>
+            <text x="250" y="24" text-anchor="middle" class="sm">MESSAGES (ONE REQUEST)</text>
+            <rect x="40" y="36" width="420" height="58" rx="12" class="box-a"/>
+            <text x="58" y="60" class="code-a">system</text><text x="58" y="82" class="sm">role · date and time · rules · cameras and zones</text>
+            <rect x="40" y="104" width="420" height="44" rx="10" class="box"/>
+            <text x="58" y="131" class="code">user</text><text x="140" y="131" class="sm">"Did anyone come by today?"</text>
+            <rect x="40" y="158" width="420" height="44" rx="10" class="box"/>
+            <text x="58" y="185" class="code">assistant</text><text x="160" y="185" class="sm">tool_calls: search_objects(…)</text>
+            <rect x="40" y="212" width="420" height="44" rx="10" class="box"/>
+            <text x="58" y="239" class="code">tool</text><text x="140" y="239" class="sm">JSON result, linked by tool_call_id</text>
+            <rect x="40" y="266" width="420" height="44" rx="10" class="box"/>
+            <text x="58" y="293" class="code">assistant</text><text x="160" y="293" class="sm">"Two people came by …"</text>
+            <rect x="40" y="320" width="420" height="44" rx="10" class="box"/>
+            <text x="58" y="347" class="code">user</text><text x="140" y="347" class="sm">"What is on the porch now?"</text>
+            <rect x="40" y="374" width="420" height="44" rx="10" class="box-b"/>
+            <text x="58" y="401" class="code">user</text><text x="140" y="401" class="sm">text + image_url (base64 JPEG, 480p)</text>
+            <!-- tools -->
+            <rect x="520" y="36" width="260" height="150" rx="14" class="box-b"/>
+            <text x="650" y="64" text-anchor="middle" class="lbl">tools (12)</text>
+            <text x="540" y="92" class="code">search_objects</text>
+            <text x="540" y="112" class="code">find_similar_objects</text>
+            <text x="540" y="132" class="code">get_live_context</text>
+            <text x="540" y="152" class="code">… 9 more</text>
+            <text x="540" y="174" class="sm">≈ 9,400 characters of JSON</text>
+            <!-- replay -->
+            <rect x="520" y="300" width="260" height="70" rx="14" class="box"/>
+            <text x="650" y="330" text-anchor="middle" class="lbl">Browser</text>
+            <text x="650" y="352" text-anchor="middle" class="sm">stores the chain, sends it back</text>
+            <path d="M470 400 C560 430 640 410 650 374" class="wire-a" marker-end="url(#ar2)"/>
+            <path d="M650 296 C640 250 560 240 470 250" class="wire-a dash" marker-end="url(#ar2)"/>
+            <text x="700" y="262" class="sm">next turn</text>
+            <text x="684" y="418" class="sm">"messages" event</text>
+            <path d="M30 36 V418" stroke="var(--accent)" stroke-width="3"/>
+            <text x="22" y="230" text-anchor="middle" class="sm" transform="rotate(-90 22 230)">sent on every model call</text>
+            <g class="callout-num" transform="translate(40 36)"><circle r="14"/><text>1</text></g>
+            <g class="callout-num" transform="translate(40 374)"><circle r="14"/><text>2</text></g>
+            <g class="callout-num" transform="translate(520 36)"><circle r="14"/><text>3</text></g>
+          </svg>
+        </div>
+        <figcaption>One chat request. (1) The system message is first and does not change after turn 1. (2) Images go in user messages. (3) The full tool list goes with every call. The server returns the chain, and the browser sends it back on the next turn.</figcaption>
+      </figure>
+
+      <h3>The system prompt</h3>
+      <p>The function <code>build_chat_system_prompt()</code> writes the system prompt. It contains these parts, in this order:</p>
+      <ol>
+        <li>The role of the assistant and the current server date and time, to the second.</li>
+        <li>An instruction to answer directly, without "Let me check…".</li>
+        <li>Rules for times: quote <code>start_time_local</code> exactly, and send ISO 8601 to tools.</li>
+        <li>Rules to choose between <code>find_similar_objects</code> and <code>search_objects</code>.</li>
+        <li>Rules to choose the search filter: <code>label</code>, <code>sub_label</code>, or <code>semantic_query</code>.</li>
+        <li>The attribute models, if the configuration has them.</li>
+        <li>Each camera that the user can see, with its ID, friendly name, and zones.</li>
+        <li>The speed unit, if a zone measures speed.</li>
+      </ol>
+      <p>The tool descriptions stay short on purpose. The rules about which tool to use are in the system prompt one time, so the model does not get the same guidance two times.</p>
+
+      <h3>Why the system prompt does not change</h3>
+      <p>The first turn has no system message. The server makes one and returns the full chain to the browser. On later turns, the browser sends that same system message back. The server sees it and does not make a new one.</p>
+      <p>This keeps the start of the prompt identical, byte for byte. A <dfn data-term="prompt cache">prompt cache</dfn> on the model server can then use its stored work for that prefix. OpenAI and llama.cpp both reuse only an exact prefix. If the time in the system prompt changes on each turn, the cache fails at that line.</p>
+
+      <h3>Images in the context</h3>
+      <p>A tool result is text only. Thus, the tools <code>get_live_context</code> and <code>get_event_image</code> put an image in a hidden field, <code>_image_url</code>. The loop removes that field from the result. Then it adds a new user message with a short text and the image as a <dfn data-term="data URL">data URL</dfn>.</p>
+      <div class="callout caution">
+        <span class="tag">Caution</span>
+        <div><p>Do not forget that images stay in the chain. Each image is a 480-pixel-high JPEG in base64. The browser sends it back on every later turn, and the model reads it again on every later call.</p></div>
+      </div>
+
+      <div class="check" data-answer="a">
+        <span class="label">Check-in · Context building</span>
+        <p class="q">A developer changes the code to rebuild the system prompt on every turn, so the time is always current. What is the most direct cost?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>The prompt prefix changes, so the server prompt cache misses and the model reads all tokens again</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>The model loses the tool definitions</span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>The browser can no longer store the chain</span></button>
+        </div>
+        <div class="why"><p>Prompt caches match an exact prefix. A new time string near the top of the first message changes the prefix, so the server cannot use the cached work after that point. The tools and the browser chain do not change.</p></div>
+      </div>
+    </section>
+
+    <!-- ===================== 4. TOOL LOOP ===================== -->
+    <section class="chapter" id="tool-loop" data-short="Tool-call loop">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>The tool-call loop</h2>
+      <p>The endpoint <code>POST /api/chat/completion</code> is a loop with a limit. It calls the model, and it runs each <dfn data-term="tool call">tool call</dfn> that the model asks for. It adds each <dfn data-term="tool result">tool result</dfn> to the chain and then calls the model again. It stops when the model gives an answer without tool calls.</p>
+
+      <figure class="numbered">
+        <div class="frame pad">
+          <svg viewBox="0 0 820 520" role="img" aria-labelledby="f3t">
+            <title id="f3t">Flow chart of the chat loop with the approval branch and the iteration limit.</title>
+            <defs><marker id="ar3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--accent)"/></marker>
+            <marker id="ar3m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--muted)"/></marker></defs>
+            <rect x="290" y="14" width="240" height="50" rx="12" class="box"/>
+            <text x="410" y="36" text-anchor="middle" class="lbl">Request from browser</text>
+            <text x="410" y="54" text-anchor="middle" class="sm">messages · tool_decisions · stream</text>
+            <path d="M410 64 V92" class="wire" marker-end="url(#ar3m)"/>
+            <rect x="290" y="96" width="240" height="50" rx="12" class="box"/>
+            <text x="410" y="118" text-anchor="middle" class="lbl">Build context</text>
+            <text x="410" y="136" text-anchor="middle" class="sm">tools + system (turn 1) + chain</text>
+            <path d="M410 146 V174" class="wire" marker-end="url(#ar3m)"/>
+            <!-- resume diamond -->
+            <path d="M410 178 L520 214 L410 250 L300 214 Z" class="box"/>
+            <text x="410" y="210" text-anchor="middle" class="lbl">Tail has</text>
+            <text x="410" y="228" text-anchor="middle" class="lbl">open calls?</text>
+            <text x="532" y="206" class="sm">yes (resume)</text>
+            <path d="M520 214 H690 V392" class="wire dash" marker-end="url(#ar3m)"/>
+            <path d="M410 250 V278" class="wire" marker-end="url(#ar3m)"/><text x="420" y="270" class="sm">no</text>
+            <rect x="290" y="282" width="240" height="50" rx="12" class="box-a"/>
+            <text x="410" y="304" text-anchor="middle" class="lbl">Call the model</text>
+            <text x="410" y="322" text-anchor="middle" class="sm">tool_choice = "auto"</text>
+            <path d="M410 332 V360" class="wire-a" marker-end="url(#ar3)"/>
+            <path d="M410 364 L520 400 L410 436 L300 400 Z" class="box"/>
+            <text x="410" y="396" text-anchor="middle" class="lbl">Tool calls</text>
+            <text x="410" y="414" text-anchor="middle" class="lbl">in reply?</text>
+            <path d="M300 400 H170" class="wire" marker-end="url(#ar3m)"/><text x="250" y="392" class="sm">no</text>
+            <rect x="20" y="372" width="150" height="56" rx="12" class="box-b"/>
+            <text x="95" y="396" text-anchor="middle" class="lbl">Final answer</text>
+            <text x="95" y="414" text-anchor="middle" class="sm">return chain + done</text>
+            <path d="M520 400 H600" class="wire-a" marker-end="url(#ar3)"/><text x="540" y="392" class="sm">yes</text>
+            <!-- approval -->
+            <rect x="604" y="372" width="196" height="56" rx="12" class="box"/>
+            <text x="702" y="396" text-anchor="middle" class="lbl">Write tool, no decision?</text>
+            <text x="702" y="414" text-anchor="middle" class="sm">new IDs · append assistant</text>
+            <path d="M702 428 V456" class="wire" marker-end="url(#ar3m)"/>
+            <text x="712" y="448" class="sm">yes</text>
+            <rect x="604" y="460" width="196" height="50" rx="12" class="box-a"/>
+            <text x="702" y="482" text-anchor="middle" class="lbl">approval_required</text>
+            <text x="702" y="500" text-anchor="middle" class="sm">pause · browser asks user</text>
+            <!-- execute -->
+            <path d="M604 400 C590 470 560 470 530 470" class="wire" marker-end="url(#ar3m)"/>
+            <text x="548" y="490" class="sm">no</text>
+            <rect x="290" y="448" width="240" height="56" rx="12" class="box"/>
+            <text x="410" y="472" text-anchor="middle" class="lbl">Run tools · append results</text>
+            <text x="410" y="490" text-anchor="middle" class="sm">+ image messages · iteration + 1</text>
+            <path d="M290 476 H250 V307 H286" class="wire-a" marker-end="url(#ar3)"/>
+            <text x="150" y="300" class="sm">loop, max 5 (limit 10)</text>
+          </svg>
+        </div>
+        <figcaption>The chat loop in <code>chat_completion()</code>. The loop stops at a final answer, at an approval pause, or at the iteration limit. The default limit is 5. A request can change it to a value from 1 to 10.</figcaption>
+      </figure>
+
+      <h3>The tools</h3>
+      <p>The function <code>get_tool_definitions()</code> returns 12 tools in the OpenAI function format. Each tool has a Frigate field, <code>access</code>, with the value <code>read</code> or <code>write</code>. The loop uses this field for approval. It then removes the field with <code>strip_tool_access()</code> before the list goes to the model.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Tool</th><th>Access</th><th>What the executor does</th></tr></thead>
+        <tbody>
+          <tr><td><code>search_objects</code></td><td>read</td><td>Calls the events API, or the semantic path if the model gives a <code>semantic_query</code>. It keeps 8 fields for each event.</td></tr>
+          <tr><td><code>find_similar_objects</code></td><td>read</td><td>Finds events near an anchor event with the vector index. It mixes visual and text scores.</td></tr>
+          <tr><td><code>get_categorized_object_names</code></td><td>read</td><td>Returns all names for faces, plates, classes, and delivery logos.</td></tr>
+          <tr><td><code>get_live_context</code></td><td>read</td><td>Returns the current detections and, for a vision model, the live frame.</td></tr>
+          <tr><td><code>get_event_image</code></td><td>read</td><td>Returns event data and the thumbnail or snapshot as an image message.</td></tr>
+          <tr><td><code>get_recap</code></td><td>read</td><td>Returns up to 100 review items for a time range, with GenAI titles when they exist.</td></tr>
+          <tr><td><code>get_profile_status</code></td><td>read</td><td>Returns the active profile and the last activation time of each profile.</td></tr>
+          <tr><td><code>get_export_cases</code></td><td>read</td><td>Lists export cases and the number of exports in each.</td></tr>
+          <tr><td><code>set_camera_state</code></td><td>write</td><td>Sends a set command through the dispatcher. It needs the admin role.</td></tr>
+          <tr><td><code>start_camera_watch</code></td><td>write</td><td>Starts the camera watch job.</td></tr>
+          <tr><td><code>stop_camera_watch</code></td><td>write</td><td>Stops the camera watch job.</td></tr>
+          <tr><td><code>create_export</code></td><td>write</td><td>Puts an export job in the queue.</td></tr>
+        </tbody>
+      </table></div>
+      <p>The executor <code>_execute_tool_internal()</code> is one <code>if</code> chain on the tool name. Each branch calls Frigate functions directly. The list of cameras that the user can see goes into each branch, so a tool cannot show a camera that the user cannot see.</p>
+
+      <h3>The approval pause and the resume</h3>
+      <p>A <dfn data-term="write tool">write tool</dfn> changes state, so the loop does not run it without the user. The pause and the resume use the chain itself, not a server session.</p>
+      <ol>
+        <li>The model asks for <code>create_export</code>. The server gives the call a new 9-character ID and adds the assistant message to the chain.</li>
+        <li>The server sees a write tool with no decision. It returns the chain and the event <code>approval_required</code>, and then it stops.</li>
+        <li>The browser shows the call. The user selects approve or reject.</li>
+        <li>The browser sends the same chain again, with <code>tool_decisions</code> keyed by the call ID.</li>
+        <li>The server sees an assistant message with open tool calls at the end of the chain. It runs those calls first, then it calls the model.</li>
+      </ol>
+      <p>If the user rejects a call, the tool result is <code>{"error": "user_rejected"}</code>. The server also adds a user message that tells the model not to continue with that call. Providers need one result for each call, so the placeholder result is necessary.</p>
+      <div class="callout note">
+        <span class="tag">Note</span>
+        <div><p>Some providers use the same tool call ID more than one time. Approvals use the ID as the key, so <code>_with_server_ids()</code> gives each call a new random ID.</p></div>
+      </div>
+
+      <h3>The stream</h3>
+      <p>If the request sets <code>stream</code> and the client can stream, the server sends a <dfn data-term="stream">stream</dfn> of JSON lines. Each line is one event:</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Event type</th><th>When</th></tr></thead>
+        <tbody>
+          <tr><td><code>reasoning</code></td><td>The model sends part of its <dfn data-term="reasoning trace">reasoning trace</dfn>.</td></tr>
+          <tr><td><code>content</code></td><td>The model sends part of the answer.</td></tr>
+          <tr><td><code>stats</code></td><td>The provider sends token counts.</td></tr>
+          <tr><td><code>messages</code></td><td>The server sends the full chain, after each tool round and at the end.</td></tr>
+          <tr><td><code>approval_required</code></td><td>A write tool needs a decision.</td></tr>
+          <tr><td><code>error</code>, <code>done</code></td><td>The turn failed, or the turn is complete.</td></tr>
+        </tbody>
+      </table></div>
+      <p>Without the stream, the server returns one JSON object. If the request sets <code>stream</code> but the client cannot stream, the server cuts the final text into parts of approximately 80 characters. This gives the same look in the browser.</p>
+
+      <div class="check" data-answer="b">
+        <span class="label">Check-in · Tool-call loop</span>
+        <p class="q">The model asks for <code>search_objects</code> and <code>create_export</code> in one reply. The request has no decisions. What does the server do?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>It runs <code>search_objects</code>, then pauses for <code>create_export</code></span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>It runs neither tool and returns <code>approval_required</code> for <code>create_export</code></span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>It runs both tools, because one of them is a read tool</span></button>
+        </div>
+        <div class="why"><p>The server checks the whole batch before it runs any tool. If one write call has no decision, it pauses. On the resume, <code>_execute_pending_tools()</code> runs all calls of the batch, the read call too. Answer A is the common trap.</p></div>
+      </div>
+    </section>
+
+    <!-- ===================== 5. PROVIDERS ===================== -->
+    <section class="chapter" id="providers" data-short="Provider plugins">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Provider plugins</h2>
+      <p>Inside Frigate, every message uses the OpenAI chat format. Each plugin changes that format into the format of its vendor, and it changes the reply back.</p>
+
+      <figure class="numbered">
+        <div class="frame pad">
+          <svg viewBox="0 0 820 300" role="img" aria-labelledby="f4t">
+            <title id="f4t">Hub diagram: one OpenAI-format message list in the center goes to four transport formats.</title>
+            <defs><marker id="ar4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--accent)"/></marker></defs>
+            <rect x="290" y="90" width="240" height="120" rx="14" class="box-a"/>
+            <text x="410" y="120" text-anchor="middle" class="lbl">Shared message list</text>
+            <text x="306" y="146" class="code">role: system|user|</text>
+            <text x="306" y="164" class="code">      assistant|tool</text>
+            <text x="306" y="184" class="code">tool_calls · tool_call_id</text>
+            <g>
+              <rect x="20" y="20" width="230" height="74" rx="12" class="box"/><text x="36" y="46" class="lbl">openai · azure</text><text x="36" y="68" class="sm">sends the list as it is</text><text x="36" y="84" class="sm">OpenAI SDK</text>
+              <rect x="20" y="206" width="230" height="74" rx="12" class="box"/><text x="36" y="232" class="lbl">llama_cpp</text><text x="36" y="254" class="sm">HTTP to /v1/chat/completions</text><text x="36" y="270" class="sm">thinking switch per request</text>
+              <rect x="570" y="20" width="230" height="74" rx="12" class="box"/><text x="586" y="46" class="lbl">ollama</text><text x="586" y="68" class="sm">images to an "images" field</text><text x="586" y="84" class="sm">"think" flag</text>
+              <rect x="570" y="206" width="230" height="74" rx="12" class="box"/><text x="586" y="232" class="lbl">gemini</text><text x="586" y="254" class="sm">assistant → "model"</text><text x="586" y="270" class="sm">thought signatures</text>
+            </g>
+            <path d="M290 130 L250 70" class="wire-a" marker-end="url(#ar4)"/>
+            <path d="M290 175 L250 235" class="wire-a" marker-end="url(#ar4)"/>
+            <path d="M530 130 L570 70" class="wire-a" marker-end="url(#ar4)"/>
+            <path d="M530 175 L570 235" class="wire-a" marker-end="url(#ar4)"/>
+          </svg>
+        </div>
+        <figcaption>One shared format, four transport formats. The loop code never sees a vendor format.</figcaption>
+      </figure>
+
+      <div class="table-wrap"><table>
+        <thead><tr><th>Plugin</th><th>System message</th><th>Images</th><th>Token stats</th><th>Special case</th></tr></thead>
+        <tbody>
+          <tr><td><code>openai</code>, <code>azure-openai</code></td><td>Unchanged</td><td><code>image_url</code> part. Descriptions use <code>detail: "low"</code>.</td><td><code>usage</code> in the last stream part</td><td>Strict JSON schema gets <code>additionalProperties: false</code>.</td></tr>
+          <tr><td><code>llama_cpp</code></td><td>Unchanged</td><td><code>image_url</code> part</td><td><code>usage</code> or <code>timings</code></td><td>Reads context size and vision support from the server.</td></tr>
+          <tr><td><code>ollama</code></td><td>Unchanged</td><td>A separate <code>images</code> field</td><td><code>prompt_eval_count</code></td><td>Cleans the JSON schema before it sends it.</td></tr>
+          <tr><td><code>gemini</code></td><td>Added to the start of the first user message</td><td>Inline JPEG parts. WebP becomes JPEG.</td><td><code>usage_metadata</code></td><td>Keeps a <dfn data-term="thought signature">thought signature</dfn> on each function call.</td></tr>
+        </tbody>
+      </table></div>
+
+      <p>Gemini has no system role in this plugin. Thus, the plugin puts the system text into a user turn. Gemini 3 models also need the thought signature of a function call back in the next turn. If the signature is not there, the API returns an error. Frigate stores the signature in base64 on the tool call, so the browser chain carries it.</p>
+      <p>Two option groups go into each request. The plugin merges <code>provider_options</code> into the request, but it removes <code>context_size</code>, because Frigate uses that value itself. The plugin also merges <code>runtime_options</code> into every inference call.</p>
+
+      <div class="check" data-answer="c">
+        <span class="label">Check-in · Provider plugins</span>
+        <p class="q">You add a new provider. Where must the code change a tool result message into the format of the vendor?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>In <code>chat_completion()</code>, with a new branch for the vendor</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>In <code>prompts.py</code>, next to the tool definitions</span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>In the new plugin, inside <code>chat_with_tools()</code></span></button>
+        </div>
+        <div class="why"><p>The loop and the prompts use only the shared format. Each plugin does the translation for its vendor, as the Gemini plugin does for <code>role: "tool"</code>. A vendor branch in the loop breaks the layers.</p></div>
+      </div>
+    </section>
+
+    <!-- ===================== 6. OTHER CALLERS ===================== -->
+    <section class="chapter" id="other-callers" data-short="Other callers">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>The other GenAI callers</h2>
+      <p>Four background features use the clients without the tool loop. Three make one request each time. The camera watch job keeps a short history of its own.</p>
+
+      <div class="fig-grid">
+        <figure>
+          <div class="frame warm"><svg viewBox="0 0 480 250" role="img" aria-label="Review description request: long prompt and many frames go to the model, which returns JSON that matches a schema.">
+            <rect x="20" y="24" width="150" height="56" rx="10" class="box"/><text x="95" y="49" text-anchor="middle" class="lbl">Prompt</text><text x="95" y="68" text-anchor="middle" class="sm">rules · objects · zones</text>
+            <g><rect x="20" y="96" width="44" height="34" rx="6" class="box-b"/><rect x="72" y="96" width="44" height="34" rx="6" class="box-b"/><rect x="124" y="96" width="44" height="34" rx="6" class="box-b"/></g>
+            <text x="95" y="152" text-anchor="middle" class="sm">N frames (+ captions)</text>
+            <path d="M170 90 H250" class="wire-a"/><path d="M250 90 l-8 -5 v10 z" fill="var(--accent)"/>
+            <rect x="254" y="60" width="90" height="60" rx="12" class="box-a"/><text x="299" y="95" text-anchor="middle" class="lbl">Model</text>
+            <path d="M344 90 H380" class="wire-a"/><path d="M380 90 l-8 -5 v10 z" fill="var(--accent)"/>
+            <rect x="384" y="40" width="80" height="100" rx="10" class="box"/>
+            <text x="394" y="62" class="code">{</text><text x="400" y="80" class="code">title</text><text x="400" y="98" class="code">scene</text><text x="400" y="116" class="code">threat</text><text x="394" y="132" class="code">}</text>
+            <text x="240" y="200" text-anchor="middle" class="sm">strict JSON schema · soft validation</text>
+          </svg></div>
+          <div class="sub"><span class="l">A</span> Review description</div>
+          <figcaption>One <code>_send()</code> call with frames and a <dfn data-term="structured output">structured output</dfn> schema.</figcaption>
+        </figure>
+        <figure>
+          <div class="frame warm"><svg viewBox="0 0 480 250" role="img" aria-label="Object description request: a user template filled with event fields plus thumbnails returns plain text.">
+            <rect x="20" y="30" width="190" height="64" rx="10" class="box"/><text x="115" y="56" text-anchor="middle" class="lbl">Template</text><text x="115" y="78" text-anchor="middle" class="code">"… {label} on {camera}"</text>
+            <g><rect x="20" y="112" width="44" height="34" rx="6" class="box-b"/><rect x="72" y="112" width="44" height="34" rx="6" class="box-b"/></g>
+            <text x="115" y="170" text-anchor="middle" class="sm">tracked thumbnails</text>
+            <path d="M210 100 H264" class="wire-a"/><path d="M264 100 l-8 -5 v10 z" fill="var(--accent)"/>
+            <rect x="268" y="70" width="90" height="60" rx="12" class="box-a"/><text x="313" y="105" text-anchor="middle" class="lbl">Model</text>
+            <path d="M358 100 H392" class="wire-a"/><path d="M392 100 l-8 -5 v10 z" fill="var(--accent)"/>
+            <rect x="396" y="74" width="70" height="52" rx="10" class="box"/><text x="431" y="105" text-anchor="middle" class="sm">text</text>
+          </svg></div>
+          <div class="sub"><span class="l">B</span> Object description</div>
+          <figcaption>The user writes the template in the configuration. Frigate fills it with the event fields.</figcaption>
+        </figure>
+        <figure>
+          <div class="frame warm"><svg viewBox="0 0 480 250" role="img" aria-label="Review summary: a report template followed by each event's metadata as text.">
+            <rect x="20" y="24" width="200" height="56" rx="10" class="box"/><text x="120" y="49" text-anchor="middle" class="lbl">Report template</text><text x="120" y="68" text-anchor="middle" class="sm">exact Markdown format</text>
+            <rect x="20" y="92" width="200" height="34" rx="8" class="box-b"/><text x="32" y="114" class="code">{title, scene, …}</text>
+            <rect x="20" y="132" width="200" height="34" rx="8" class="box-b"/><text x="32" y="154" class="code">{…, context: […]}</text>
+            <text x="120" y="190" text-anchor="middle" class="sm">events with threat ≥ 1</text>
+            <path d="M220 100 H274" class="wire-a"/><path d="M274 100 l-8 -5 v10 z" fill="var(--accent)"/>
+            <rect x="278" y="70" width="90" height="60" rx="12" class="box-a"/><text x="323" y="105" text-anchor="middle" class="lbl">Model</text>
+            <path d="M368 100 H402" class="wire-a"/><path d="M402 100 l-8 -5 v10 z" fill="var(--accent)"/>
+            <rect x="406" y="74" width="60" height="52" rx="10" class="box"/><text x="436" y="105" text-anchor="middle" class="sm">report</text>
+          </svg></div>
+          <div class="sub"><span class="l">C</span> Review summary</div>
+          <figcaption>Text only. Each event goes in as a Python dictionary string with its full metadata.</figcaption>
+        </figure>
+        <figure>
+          <div class="frame warm"><svg viewBox="0 0 480 250" role="img" aria-label="Camera watch job: system prompt plus a sliding window of the last ten frame and answer pairs.">
+            <rect x="20" y="20" width="440" height="34" rx="8" class="box-a"/><text x="36" y="42" class="code-a">system: watch for "{condition}"</text>
+            <g>
+              <rect x="20" y="66" width="34" height="40" rx="6" class="box" opacity=".45"/>
+              <rect x="60" y="66" width="34" height="40" rx="6" class="box-b"/><rect x="100" y="66" width="34" height="40" rx="6" class="box-b"/><rect x="140" y="66" width="34" height="40" rx="6" class="box-b"/>
+              <rect x="180" y="66" width="34" height="40" rx="6" class="box-b"/><rect x="220" y="66" width="34" height="40" rx="6" class="box-b"/><rect x="260" y="66" width="34" height="40" rx="6" class="box-b"/>
+              <rect x="300" y="66" width="34" height="40" rx="6" class="box-b"/><rect x="340" y="66" width="34" height="40" rx="6" class="box-b"/><rect x="380" y="66" width="34" height="40" rx="6" class="box-b"/>
+              <rect x="420" y="66" width="34" height="40" rx="6" class="box-a"/>
+            </g>
+            <text x="37" y="126" text-anchor="middle" class="sm">out</text><text x="437" y="126" text-anchor="middle" class="sm">new</text>
+            <text x="240" y="150" text-anchor="middle" class="sm">last 10 frame + answer pairs</text>
+            <rect x="110" y="170" width="260" height="56" rx="10" class="box"/>
+            <text x="240" y="194" text-anchor="middle" class="code">{"condition_met": …,</text><text x="240" y="212" text-anchor="middle" class="code"> "next_run_in": 1–300}</text>
+          </svg></div>
+          <div class="sub"><span class="l">D</span> Camera watch job</div>
+          <figcaption>A thread calls the chat client again and again. The oldest pair goes out when a new pair comes in.</figcaption>
+        </figure>
+      </div>
+
+      <h3>Review descriptions and the frame budget</h3>
+      <p>When a review item ends, <code>ReviewDescriptionProcessor</code> collects frames and calls <code>generate_review_description()</code>. The prompt tells the model the normal activity of the property, the objects, the zones, and the start time. The model must return JSON that matches the <code>ReviewMetadata</code> schema. If the JSON does not match exactly, Frigate logs the problem and keeps the answer.</p>
+      <p>The <dfn data-term="frame budget">frame budget</dfn> sets the number of frames N. The function <code>calculate_frame_count()</code> uses this formula:</p>
+      <p data-ste="skip"><code>N = max(3, min( ⌊ min(C − 3800 − 300, 24000) ÷ t ⌋, ⌊ d × 1 ⌋ ))</code></p>
+      <ul>
+        <li><code>C</code> is the context window of the model, in tokens.</li>
+        <li><code>3800</code> is a fixed reserve for the prompt, and <code>300</code> is a reserve for the answer.</li>
+        <li><code>24000</code> is the largest image budget, and <code>t</code> is the token cost of one frame.</li>
+        <li><code>d</code> is the duration in seconds. The limit is one frame for each second.</li>
+        <li>In the annotated frame mode, N is also 28 or less.</li>
+      </ul>
+      <p>For example, a model with an 8,192-token window gives an image budget of 4,092 tokens. A 320 × 180 preview frame costs approximately 46 tokens with the pixel rule. Thus, a 60-second event gets 60 frames, because the duration limit is lower than the token limit of 88.</p>
+
+      <h3>The camera watch job</h3>
+      <p>The tool <code>start_camera_watch</code> starts a <dfn data-term="camera watch job">camera watch job</dfn>. The job sends one 480p frame at a time to the chat client, with no tools. The model returns JSON with <code>condition_met</code> and <code>next_run_in</code>. If the condition is met, the job sends a notification and stops. A detection on the camera can wake the job early.</p>
+      <p>The job keeps the system prompt and the last 10 frame and answer pairs. After the window is full, each call removes the oldest pair. This changes every message after the system prompt, so a prompt cache can reuse only the system prompt.</p>
+
+      <div class="check" data-answer="a">
+        <span class="label">Check-in · Other callers</span>
+        <p class="q">A model has a 32,768-token window. A frame costs 200 tokens. The event lasts 300 seconds. How many frames does Frigate send in the normal frame mode?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>120</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>143</span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>300</span></button>
+        </div>
+        <div class="why"><p>The window leaves 32,768 − 4,100 = 28,668 tokens. The 24,000 cap is lower, so the budget is 24,000. Then 24,000 ÷ 200 = 120, which is lower than 300 seconds. Answer B forgets the 24,000 cap. Answer C uses only the duration.</p></div>
+      </div>
+    </section>
+
+    <!-- ===================== 7. TOKEN COST ===================== -->
+    <section class="chapter" id="tokens" data-short="Token cost">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Where the input tokens go</h2>
+      <p>The largest input costs come from repetition. Each model call in a turn sends the tools, the system prompt, and all earlier messages again. A turn with three tool rounds calls the model four times.</p>
+
+      <p>Use the model below to see the input tokens of one turn. The model uses this formula for model call <code>k</code>, from 0 to R:</p>
+      <p data-ste="skip"><code>input(k) = T + S + H + I × n + k × r</code></p>
+      <ul>
+        <li><code>T</code> is the tool list: 9,366 characters, approximately 2,340 tokens.</li>
+        <li><code>S</code> is the system prompt: 2,209 characters for one camera, plus approximately 77 characters for each more camera with two zones.</li>
+        <li><code>H</code> is the earlier history, <code>I</code> is the token cost of one image, and <code>n</code> is the number of images in the chain.</li>
+        <li><code>r</code> is the size of one tool round: the assistant call plus the tool result.</li>
+      </ul>
+
+      <div class="widget" id="w1">
+        <div class="stage"><svg viewBox="0 0 800 300" id="w1-svg" role="img" aria-label="Stacked bars of input tokens for each model call in one chat turn"></svg></div>
+        <div class="legend-row" id="w1-legend"></div>
+        <div class="controls">
+          <div class="control"><label for="w1-cams">Cameras</label><input id="w1-cams" type="range" min="1" max="20" value="4"><output for="w1-cams">4</output></div>
+          <div class="control"><label for="w1-rounds">Tool rounds (R)</label><input id="w1-rounds" type="range" min="0" max="5" value="2"><output for="w1-rounds">2</output></div>
+          <div class="control"><label for="w1-hist">History (tokens)</label><input id="w1-hist" type="range" min="0" max="8000" step="250" value="1500"><output for="w1-hist">1500</output></div>
+          <div class="control"><label for="w1-imgs">Images in chain</label><input id="w1-imgs" type="range" min="0" max="6" value="1"><output for="w1-imgs">1</output></div>
+          <div class="control"><label for="w1-itok">Tokens per image</label><input id="w1-itok" type="range" min="50" max="1200" step="10" value="330"><output for="w1-itok">330</output></div>
+          <div class="control"><label for="w1-res">Tokens per round (r)</label><input id="w1-res" type="range" min="50" max="3000" step="50" value="700"><output for="w1-res">700</output></div>
+          <ul class="chips" style="margin:4px 0 0">
+            <li class="chip">Model calls: <b id="w1-calls">3</b></li>
+            <li class="chip">Input tokens this turn: <b id="w1-total">0</b></li>
+            <li class="chip">Fixed part (T + S): <b id="w1-fixed">0</b></li>
+          </ul>
+        </div>
+      </div>
+      <p class="credit" style="margin-bottom:28px">Move the controls. The bars show calculated values, not measured values. The model divides the number of characters by 4 to get tokens. The default image cost uses the Frigate pixel rule for an 854 × 480 frame (≈ 328 tokens).</p>
+
+      <figure class="numbered">
+        <div class="frame"><div class="chart-box"><canvas id="c1" aria-label="Fixed input tokens per model call as a function of the number of cameras"></canvas></div></div>
+        <figcaption>Fixed input tokens for each model call, before any history. Calculated values, not measured values: the character counts come from the dev-branch code, with two zones for each camera, divided by 4.</figcaption>
+      </figure>
+
+      <h3>Places to reduce input tokens</h3>
+      <p>Each item below comes from the code. Measure each change with the <code>stats</code> event, which already carries <code>prompt_tokens</code>.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Finding</th><th>Where</th><th>Possible change</th></tr></thead>
+        <tbody>
+          <tr><td>All 12 tools go with every call. <code>find_similar_objects</code> goes even when semantic search is off.</td><td><code>prompts.py</code> <code>get_tool_definitions()</code></td><td>Send a smaller tool set for each request, or remove tools that the configuration cannot use.</td></tr>
+          <tr><td>Images stay in the chain for all later turns.</td><td><code>chat.py</code> <code>_execute_pending_tools()</code></td><td>Replace old images with a short text note after the model answers.</td></tr>
+          <tr><td>Each tool round sends the full chain again.</td><td><code>chat_completion()</code></td><td>Keep the prefix identical so that the prompt cache hits.</td></tr>
+          <tr><td><code>find_similar_objects</code> returns epoch floats and the anchor event again.</td><td><code>chat_util.py</code> <code>hydrate_event()</code></td><td>Keep only the fields that <code>search_objects</code> keeps, with local times.</td></tr>
+          <tr><td><code>get_recap</code> returns up to 100 items with full scene text.</td><td><code>_execute_get_recap()</code></td><td>Send titles first, and let the model ask for details.</td></tr>
+          <tr><td>Tool results use <code>json.dumps</code> with spaces after separators.</td><td><code>_execute_pending_tools()</code></td><td>Use compact separators.</td></tr>
+          <tr><td>The summary prompt sends <code>observations</code> and <code>shortSummary</code>, but the prompt tells the model to ignore <code>shortSummary</code>.</td><td><code>build_review_summary_prompt()</code></td><td>Send only the fields that the report uses.</td></tr>
+          <tr><td>The watch window moves on each call after it is full.</td><td><code>vlm_watch.py</code></td><td>Keep fewer images, or keep text answers and drop old frames.</td></tr>
+          <tr><td>The prompt reserve of 3,800 tokens is a fixed guess.</td><td><code>calculate_frame_count()</code></td><td>Count the real prompt size.</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="callout caution">
+        <span class="tag">Caution</span>
+        <div><p>Do not change the tool schemas without a test. Smaller descriptions can make the model choose the wrong tool, and that costs more tokens than it saves.</p></div>
+      </div>
+
+      <div class="check" data-answer="b">
+        <span class="label">Check-in · Token cost</span>
+        <p class="q">T + S is 3,000 tokens. The history is 1,000 tokens, with no images. Each tool round adds 500 tokens. How many input tokens does a turn with 2 tool rounds use?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>5,000</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>13,500</span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>12,000</span></button>
+        </div>
+        <div class="why"><p>Two rounds give three model calls: 4,000, then 4,500, then 5,000 tokens. The sum is 13,500. Answer A counts only the last call. Answer C forgets that the tool results grow the chain.</p></div>
+      </div>
+    </section>
+
+    <!-- ===================== CHECKLIST ===================== -->
+    <section class="chapter" id="checklist" data-short="Checklist">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>What you can do now</h2>
+      <ul class="checklist">
+        <li><label><input type="checkbox"><span>I can name the four roles and find the client that a feature uses.</span></label></li>
+        <li><label><input type="checkbox"><span>I can list the parts of the chat context and say why the system prompt does not change after turn 1.</span></label></li>
+        <li><label><input type="checkbox"><span>I can follow one turn through the tool loop, the approval pause, and the resume.</span></label></li>
+        <li><label><input type="checkbox"><span>I can say where a new provider must translate messages.</span></label></li>
+        <li><label><input type="checkbox"><span>I can calculate the frame budget of a review description.</span></label></li>
+        <li><label><input type="checkbox"><span>I can estimate the input tokens of a chat turn and name three ways to reduce them.</span></label></li>
+      </ul>
+    </section>
+
+    <!-- ===================== GO FURTHER ===================== -->
+    <section class="chapter" id="go-further" data-short="Go further">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Go further</h2>
+      <div class="explore">
+        <div class="card"><span class="label">Deeper</span><h3>Measure, then cut</h3><p>Send a fixed set of questions to a test instance. Record <code>prompt_tokens</code> for each call before and after one change.</p></div>
+        <div class="card"><span class="label">Wider</span><h3>Prompt caches across vendors</h3><p>Compare how OpenAI, llama.cpp, Ollama, and Gemini reuse a prefix, and what breaks each cache.</p></div>
+        <div class="card"><span class="label">Hands-on</span><h3>Add one new tool</h3><p>Add a read tool: definition, executor branch, result shape, and a test. Then measure the new fixed cost.</p></div>
+      </div>
+      <h4>Sources</h4>
+      <ol>
+        <li data-ste="skip"><a href="https://github.com/blakeblackshear/frigate">Frigate source code</a>: <code>frigate/genai/</code>, <code>frigate/api/chat.py</code>, <code>frigate/jobs/vlm_watch.py</code>, <code>frigate/data_processing/post/review_descriptions.py</code></li>
+        <li data-ste="skip"><a href="https://docs.frigate.video/configuration/genai/genai_config">Frigate documentation: Configuring Generative AI</a></li>
+        <li data-ste="skip"><a href="https://developers.openai.com/api/docs/guides/function-calling">OpenAI: Function calling guide</a></li>
+        <li data-ste="skip"><a href="https://developers.openai.com/api/docs/guides/prompt-caching">OpenAI: Prompt caching guide</a></li>
+        <li data-ste="skip"><a href="https://github.com/ggml-org/llama.cpp/discussions/13606">llama.cpp: KV cache reuse with llama-server</a></li>
+        <li data-ste="skip"><a href="https://ai.google.dev/gemini-api/docs/thought-signatures">Google: Gemini API thought signatures</a></li>
+      </ol>
+    </section>
+
+    <!-- ===================== GLOSSARY ===================== -->
+    <section class="chapter" id="glossary" data-short="Glossary">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Glossary</h2>
+      <p>This page uses these technical nouns. Each name has one meaning on this page.</p>
+      <dl class="glossary">
+        <dt>camera watch job</dt><dd>A background thread that sends live frames to the chat model until a stated condition is true.</dd>
+        <dt>client manager</dt><dd>The object that maps each role to one configuration entry and makes the client for it.</dd>
+        <dt>context window</dt><dd>The largest number of tokens that a model can read in one request.</dd>
+        <dt>conversation chain</dt><dd>The full list of messages of a chat, which the browser stores and sends back on each turn.</dd>
+        <dt>data URL</dt><dd>A text string that contains a full image in base64, with its media type at the start.</dd>
+        <dt>frame budget</dt><dd>The number of frames that a review description sends, from the context window, the frame cost, and the duration.</dd>
+        <dt>GenAI provider</dt><dd>A service that runs a language model, such as OpenAI, Gemini, Ollama, or a llama.cpp server.</dd>
+        <dt>plugin</dt><dd>A Python class that changes Frigate requests into the format of one provider.</dd>
+        <dt>prompt cache</dt><dd>Stored model work for the start of a prompt, which a server uses again when a new prompt starts with the same tokens.</dd>
+        <dt>reasoning trace</dt><dd>Text in which a model shows its steps before the answer.</dd>
+        <dt>role</dt><dd>A named job, such as chat or descriptions, that a configuration entry does for Frigate.</dd>
+        <dt>stream</dt><dd>A response that the server sends as many small JSON lines while the model writes.</dd>
+        <dt>structured output</dt><dd>A model answer that must match a given JSON schema.</dd>
+        <dt>system prompt</dt><dd>The first message of a chat, which gives the model its role, rules, and facts about the cameras.</dd>
+        <dt>thought signature</dt><dd>An encrypted value that Gemini attaches to a function call and needs again in the next turn.</dd>
+        <dt>tool call</dt><dd>A request from the model to run one named function with given arguments.</dd>
+        <dt>tool result</dt><dd>The output of a function, which goes back to the model in a message with the role "tool".</dd>
+        <dt>write tool</dt><dd>A tool that changes the state of Frigate and needs approval from the user.</dd>
+      </dl>
+    </section>
+
+    <footer class="page-foot">
+      <span>Frigate GenAI · Rev 1 · 1 December 2026</span>
+      <a href="../../">All lessons →</a>
+    </footer>
+  </main>
+  </div>
+</div>
+
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  // Calculated from measured character counts in the dev-branch code (chars / 4).
+  const TOOL_CHARS = 9366, SYS_BASE = 2209, SYS_PER_CAM = 77;
+  const tok = (ch) => Math.round(ch / 4);
+  const fixedParts = (cams) => ({ T: tok(TOOL_CHARS), S: tok(SYS_BASE + SYS_PER_CAM * (cams - 1)) });
+
+  // ---------- widget ----------
+  const ids = ["cams", "rounds", "hist", "imgs", "itok", "res"];
+  const el = (id) => document.getElementById("w1-" + id);
+  const svg = document.getElementById("w1-svg");
+  const NS = "http://www.w3.org/2000/svg";
+  const SEG = [
+    { key: "T", name: "Tool definitions", fill: "var(--blue)" },
+    { key: "S", name: "System prompt", fill: "var(--accent)" },
+    { key: "H", name: "History", fill: "var(--muted)" },
+    { key: "I", name: "Images", fill: "var(--warn)" },
+    { key: "R", name: "Tool rounds", fill: "var(--ok)" },
+  ];
+  document.getElementById("w1-legend").innerHTML =
+    SEG.map((s) => `<span><i style="background:${s.fill}"></i>${s.name}</span>`).join("");
+
+  function mk(tag, attrs, text) {
+    const n = document.createElementNS(NS, tag);
+    for (const k in attrs) n.setAttribute(k, attrs[k]);
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  function draw() {
+    const v = {};
+    ids.forEach((id) => { v[id] = +el(id).value; el(id).nextElementSibling.textContent = el(id).value; });
+    const { T, S } = fixedParts(v.cams);
+    const calls = [];
+    for (let k = 0; k <= v.rounds; k++) {
+      calls.push({ T, S, H: v.hist, I: v.imgs * v.itok, R: k * v.res });
+    }
+    const totals = calls.map((c) => c.T + c.S + c.H + c.I + c.R);
+    const sum = totals.reduce((a, b) => a + b, 0);
+    document.getElementById("w1-calls").textContent = calls.length;
+    document.getElementById("w1-total").textContent = sum.toLocaleString("en-US");
+    document.getElementById("w1-fixed").textContent = (T + S).toLocaleString("en-US");
+
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    const W = 800, H = 300, left = 70, right = 20, top = 20, bottom = 40;
+    const maxY = Math.max(16000, Math.ceil(Math.max(...totals) / 4000) * 4000);
+    const plotH = H - top - bottom, plotW = W - left - right;
+    for (let g = 0; g <= maxY; g += maxY / 4) {
+      const y = top + plotH - (g / maxY) * plotH;
+      svg.appendChild(mk("line", { x1: left, x2: W - right, y1: y, y2: y, stroke: "var(--line)", "stroke-width": 1 }));
+      svg.appendChild(mk("text", { x: left - 8, y: y + 4, "text-anchor": "end", class: "mono", "font-size": 12, fill: "var(--muted)" }, g.toLocaleString("en-US")));
+    }
+    const slot = plotW / 6, bw = Math.min(80, slot * 0.6);
+    calls.forEach((c, i) => {
+      const x = left + slot * i + (slot - bw) / 2;
+      let y = top + plotH;
+      SEG.forEach((s) => {
+        const h = (c[s.key] / maxY) * plotH;
+        if (h > 0) { y -= h; svg.appendChild(mk("rect", { x, y, width: bw, height: h, fill: s.fill, rx: 2 })); }
+      });
+      svg.appendChild(mk("text", { x: x + bw / 2, y: y - 6, "text-anchor": "middle", class: "mono", "font-size": 12, fill: "var(--ink)" }, totals[i].toLocaleString("en-US")));
+      svg.appendChild(mk("text", { x: x + bw / 2, y: H - 14, "text-anchor": "middle", "font-size": 13, fill: "var(--muted)" }, "call " + (i + 1)));
+    });
+  }
+  ids.forEach((id) => el(id).addEventListener("input", draw));
+  draw();
+
+  // ---------- chart ----------
+  const cams = Array.from({ length: 20 }, (_, i) => i + 1);
+  Manual.chart("c1", (c) => ({
+    type: "line",
+    data: {
+      labels: cams,
+      datasets: [
+        { label: "Tool definitions", data: cams.map((n) => fixedParts(n).T), borderColor: c.blue, backgroundColor: c.blue + "33", fill: "origin", tension: 0, pointRadius: 0 },
+        { label: "Tools + system prompt", data: cams.map((n) => fixedParts(n).T + fixedParts(n).S), borderColor: c.accent, backgroundColor: c.accentSoft, fill: "-1", tension: 0, pointRadius: 0 },
+      ],
+    },
+    options: {
+      plugins: { legend: { labels: { color: c.ink } } },
+      scales: {
+        x: { title: { display: true, text: "Cameras (2 zones each)", color: c.muted }, grid: { color: c.line }, ticks: { color: c.muted } },
+        y: { title: { display: true, text: "Tokens per model call", color: c.muted }, beginAtZero: true, grid: { color: c.line }, ticks: { color: c.muted } },
+      },
+    },
+  }));
+});
+</script>
+</body>
+</html>

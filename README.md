@@ -11,6 +11,7 @@ charts, interactive models, and a check-in question after each chapter.
 
 | Page | What it covers | Level | Date |
 |---|---|---|---|
+| [How the Frigate GenAI and chat pipeline works](https://shrivardhan232006.github.io/ste-learn/lessons/frigate-genai-pipeline/) | How Frigate builds model context, runs the tool-call loop, talks to each provider, and where the input tokens go. | Advanced | 2026-12-01 |
 | [How a Four-Stroke Engine Works](https://shrivardhan232006.github.io/ste-learn/lessons/four-stroke-engine/) | The parts, the four strokes, the crank model, and the ideal Otto cycle with its efficiency. | Intro | 2026-10-27 |
 
 ## How this repo works
@@ -21,4 +22,4 @@ charts, interactive models, and a check-in question after each chapter.
   the `ste-learning` skill (`scripts/build_index.py`) each time a lesson is published.
 - Progress (check-ins and checklists) is saved only in your browser.
 
-_Last update: 2026-10-27 · 1 lesson._
+_Last update: 2026-12-01 · 2 lessons._
