@@ -1,0 +1,546 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM state · STE Study Manual</title>
+<meta name="description" content="Stateful APIs, prefix caching, self-hosted KV reuse and context reduction for a tool-calling chat loop, with the cost math.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M7 9 L25 6 L27 24 L5 26 Z' fill='%23fbeae3' stroke='%23d97757' stroke-width='2.5' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="../../assets/manual.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" defer></script>
+<script src="../../assets/manual.js" defer></script>
+<style>
+  svg .lbl { font: 600 15px var(--sans); fill: var(--ink); }
+  svg .sm { font: 500 12.5px var(--sans); fill: var(--muted); }
+  svg .code { font: 500 12.5px var(--mono); fill: var(--ink); }
+  svg .code-a { font: 600 12.5px var(--mono); fill: var(--accent-ink); }
+  svg .box { fill: var(--panel); stroke: var(--line-2); stroke-width: 2; }
+  svg .box-a { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2; }
+  svg .box-b { fill: var(--blue-soft); stroke: var(--blue); stroke-width: 2; }
+  svg .wire { stroke: var(--muted); stroke-width: 2; fill: none; }
+  svg .wire-a { stroke: var(--accent); stroke-width: 2.5; fill: none; }
+  svg .dash { stroke-dasharray: 6 5; }
+  main p code, main li code, main td code { overflow-wrap: anywhere; }
+  .presets { display: flex; flex-wrap: wrap; gap: 8px; }
+  .legend-row { display:flex; flex-wrap:wrap; gap:14px; font-size:14px; color:var(--muted); margin:10px 22px 0; }
+  .legend-row i { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:6px; vertical-align:-1px; }
+</style>
+</head>
+<body>
+<div class="scrim"></div>
+
+<header class="topbar">
+  <a class="brand" href="../../">
+    <svg viewBox="0 0 42 42" aria-hidden="true">
+      <rect x="7" y="8" width="28" height="8" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2.2"/>
+      <rect x="7" y="18" width="28" height="8" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2.2"/>
+      <rect x="7" y="28" width="18" height="8" rx="3" fill="var(--bg)" stroke="var(--accent)" stroke-width="2.2"/>
+    </svg>
+    <span class="brand-title">LLM state</span>
+  </a>
+  <button class="icon-btn" data-action="menu" aria-label="Open contents">Contents</button>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" aria-label="Contents">
+    <a class="brand" href="../../" title="All lessons">
+      <svg viewBox="0 0 42 42" aria-hidden="true">
+        <rect x="7" y="8" width="28" height="8" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2.2"/>
+        <rect x="7" y="18" width="28" height="8" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2.2"/>
+        <rect x="7" y="28" width="18" height="8" rx="3" fill="var(--bg)" stroke="var(--accent)" stroke-width="2.2"/>
+      </svg>
+      <div>
+        <div class="brand-title">LLM state</div>
+        <div class="brand-sub">Study manual · Rev 1</div>
+      </div>
+    </a>
+
+    <nav><ol class="toc"></ol></nav>
+
+    <div class="progress-card" aria-live="polite">
+      <div class="row"><span>Learning checklist</span><span class="count">0 / 0</span></div>
+      <div class="bar"><i></i></div>
+    </div>
+
+    <div class="side-tools">
+      <button class="icon-btn" data-action="theme" type="button">Theme</button>
+      <button class="icon-btn" data-action="reset" type="button">Reset</button>
+      <a class="icon-btn" href="../../" style="text-decoration:none">All lessons</a>
+    </div>
+
+    <p class="side-note">Written in ASD-STE100 Simplified Technical English. Sources: provider documentation, arXiv and USENIX papers, and one measured Frigate chat, 1 December 2026.</p>
+  </aside>
+
+  <div class="content">
+  <main>
+
+    <p class="eyebrow">Study manual · ASD-STE100 style · DEC 2026</p>
+    <h1>Why stateful LLM APIs do not cut the bill</h1>
+    <p class="lede">A chat loop that calls tools sends the full conversation to the model again on each call. This manual explains the four ways to change that: stateful APIs, prefix caching, server-side KV reuse, and context reduction. It uses one measured Frigate chat as the example. At the end, you can choose the correct method for each provider.</p>
+
+    <ul class="chips">
+      <li class="chip">Level: <b>Intermediate</b></li>
+      <li class="chip">Time: <b>30 min</b></li>
+      <li class="chip">Goal: <b>Choose the right cost lever for each provider</b></li>
+    </ul>
+
+    <div class="key-idea">
+      <span class="label">The one idea</span>
+      <p class="big">A model reads all of its context on each call, so only a lower price for repeated tokens or fewer tokens makes a call cheaper.</p>
+    </div>
+
+    <!-- ================= SUMMARY ================= -->
+    <section class="chapter" id="summary" data-short="Summary">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Summary</h2>
+      <p>A measured Frigate chat with three questions used 28,137 input tokens in 6 model calls. The final conversation was only 8,046 tokens. Thus, 20,091 tokens (71.4%) were exact copies of the call before. This manual shows which methods reduce that cost and which methods only reduce the data that goes over the network.</p>
+      <ul>
+        <li>A <dfn data-term="stateful API">stateful API</dfn> stores the conversation at the provider. You send less data, but OpenAI still bills all earlier tokens as input.</li>
+        <li><dfn data-term="prefix caching">Prefix caching</dfn> bills the repeated part at 5% to 10% of the normal price. It works with the current stateless calls.</li>
+        <li>On a local server, the <dfn data-term="KV cache">KV cache</dfn> is real model state. The server reads only the new tokens.</li>
+        <li><dfn data-term="context reduction">Context reduction</dfn> removes old images and old signatures. It is the only method that makes the token count smaller.</li>
+      </ul>
+    </section>
+
+    <!-- ================= STATEFUL APIS ================= -->
+    <section class="chapter" id="stateful" data-short="Bytes vs. tokens">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>A stateful API saves bytes, not billed tokens</h2>
+      <p>With a stateful API, the client does not send the history again. But the model has no memory between calls. Thus, the provider puts the stored history back into the model, and the model reads it again.</p>
+
+      <figure class="numbered">
+        <div class="frame pad">
+          <svg viewBox="0 0 820 360" role="img" aria-labelledby="s1t">
+            <title id="s1t">Two paths to the model: the stateless client sends the full history, the stateful client sends an ID, and in both paths the model reads the full history.</title>
+            <defs><marker id="ar1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--accent)"/></marker>
+            <marker id="ar1m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--muted)"/></marker></defs>
+            <text x="20" y="28" class="sm">A · STATELESS (FRIGATE TODAY)</text>
+            <rect x="20" y="40" width="170" height="70" rx="12" class="box"/>
+            <text x="105" y="70" text-anchor="middle" class="lbl">Frigate</text>
+            <text x="105" y="92" text-anchor="middle" class="sm">has the history</text>
+            <path d="M190 75 H330" class="wire-a" marker-end="url(#ar1)"/>
+            <g transform="translate(205 50)"><rect width="110" height="18" rx="4" fill="var(--accent)"/><text x="55" y="13" text-anchor="middle" fill="#fff" font-size="11" font-weight="600">full history ≈ 50 KB</text></g>
+            <text x="20" y="190" class="sm">B · STATEFUL (previous_response_id)</text>
+            <rect x="20" y="202" width="170" height="70" rx="12" class="box"/>
+            <text x="105" y="232" text-anchor="middle" class="lbl">Frigate</text>
+            <text x="105" y="254" text-anchor="middle" class="sm">has an ID</text>
+            <path d="M190 237 H330" class="wire" marker-end="url(#ar1m)"/>
+            <g transform="translate(205 212)"><rect width="110" height="18" rx="4" fill="var(--muted)"/><text x="55" y="13" text-anchor="middle" fill="#fff" font-size="11" font-weight="600">ID + new turn</text></g>
+            <rect x="334" y="202" width="170" height="70" rx="12" class="box-b"/>
+            <text x="419" y="232" text-anchor="middle" class="lbl">Provider store</text>
+            <text x="419" y="254" text-anchor="middle" class="sm">7–30 days</text>
+            <path d="M504 237 C560 237 560 160 596 150" class="wire-a" marker-end="url(#ar1)"/>
+            <path d="M330 75 C460 75 560 90 596 118" class="wire-a" marker-end="url(#ar1)"/>
+            <rect x="600" y="90" width="200" height="90" rx="14" class="box-a"/>
+            <text x="700" y="124" text-anchor="middle" class="lbl">Model</text>
+            <text x="700" y="146" text-anchor="middle" class="sm">reads the full history</text>
+            <text x="700" y="164" text-anchor="middle" class="sm">on every call</text>
+            <rect x="600" y="214" width="200" height="60" rx="12" class="box"/>
+            <text x="700" y="240" text-anchor="middle" class="lbl">Bill</text>
+            <text x="700" y="260" text-anchor="middle" class="code">same input tokens</text>
+            <path d="M700 180 V210" class="wire" marker-end="url(#ar1m)"/>
+            <text x="20" y="330" class="sm">The upload shrinks in path B. The work of the model and the input tokens stay the same.</text>
+          </svg>
+        </div>
+        <figcaption>Two paths to the same bill. In path B, the provider stores the history and puts it back into the model. Thus, the model reads the same tokens as in path A.</figcaption>
+      </figure>
+
+      <p>OpenAI says this directly: with <code>previous_response_id</code>, OpenAI bills all earlier input tokens of the chain as input tokens. Google's Interactions API with <code>previous_interaction_id</code> also needs the tools and the system instruction again on every turn. Google does not document the price of the stored history.</p>
+
+      <div class="table-wrap"><table>
+        <thead><tr><th>Method</th><th>Bytes sent</th><th>Input tokens</th><th>Price of input</th></tr></thead>
+        <tbody>
+          <tr><td>OpenAI and Azure <code>previous_response_id</code></td><td>Lower</td><td>Same</td><td>Same, except for caching</td></tr>
+          <tr><td>Gemini <code>previous_interaction_id</code></td><td>Lower (tools still sent)</td><td>Not documented</td><td>Not documented</td></tr>
+          <tr><td>Prefix caching</td><td>Same</td><td>Same</td><td>Repeated part at 0.05× to 0.1×</td></tr>
+          <tr><td>Local KV reuse</td><td>Same</td><td>Not billed</td><td>Less GPU work</td></tr>
+          <tr><td>Context reduction</td><td>Lower</td><td>Lower</td><td>Lower</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="callout caution">
+        <span class="tag">Caution</span>
+        <div><p>Do not turn on provider storage without a choice from the user. A stateful API keeps camera images and the people in them at the provider for 7 to 30 days or more. Zero data retention modes also stop the chain feature.</p></div>
+      </div>
+
+      <div class="check" data-answer="c">
+        <span class="label">Check-in · Bytes vs. tokens</span>
+        <p class="q">Frigate changes its OpenAI calls to <code>previous_response_id</code> and sends only the new question. What happens to the billed input tokens of call 6?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>They fall to the size of the new question</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>They fall to zero, because the provider remembers the chat</span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>They stay at the full context size, and only the upload is smaller</span></button>
+        </div>
+        <div class="why"><p>The model reads the full context on each call. OpenAI bills all earlier tokens of the chain as input. Answer A is the common mistake that the OpenAI migration guide warns about.</p></div>
+      </div>
+    </section>
+
+    <!-- ================= PREFIX CACHING ================= -->
+    <section class="chapter" id="caching" data-short="Prefix caching">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Prefix caching discounts the repeated tokens</h2>
+      <p>Prefix caching gives a lower price to the part of a request that is identical to an earlier request. Frigate already sends each call as an exact copy of the last call plus new messages. This is the best case for a cache.</p>
+      <p>Three provider rules decide the result:</p>
+      <ul>
+        <li>The <dfn data-term="cache minimum">cache minimum</dfn>: the shortest prefix that the provider caches.</li>
+        <li>The <dfn data-term="cache read">cache read</dfn> price: the price of a token that comes from the cache, as a fraction of the normal price.</li>
+        <li>The <dfn data-term="cache write">cache write</dfn> price: the price of a new token that goes into the cache.</li>
+      </ul>
+
+      <div class="table-wrap"><table>
+        <thead><tr><th>Provider rule</th><th>Minimum</th><th>Read</th><th>Write</th></tr></thead>
+        <tbody>
+          <tr><td>OpenAI GPT-5.6 and later</td><td>1,024 tokens</td><td>0.1×</td><td>1.25× (30-minute TTL)</td></tr>
+          <tr><td>OpenAI GPT-6.1 and 6.2 Sol class</td><td>1,024 tokens</td><td>0.05×</td><td>1.25×</td></tr>
+          <tr><td>Gemini 4 implicit cache (Hydrogen)</td><td>4,096 tokens</td><td>0.05×</td><td>1× (write fee from 12 January 2027)</td></tr>
+          <tr><td>Anthropic</td><td>512 tokens</td><td>0.1× or lower</td><td>1.25× (5 minutes) or 2× (1 hour)</td></tr>
+        </tbody>
+      </table></div>
+
+      <p>Use this formula for each call <code>k</code>. <code>P<sub>k</sub></code> is the input of call k, and <code>P<sub>k−1</sub></code> is the input of the call before it.</p>
+      <p data-ste="skip"><code>cached = P<sub>k−1</sub> if P<sub>k−1</sub> ≥ minimum, else 0</code><br><code>billed = cached × read + (P<sub>k</sub> − cached) × write</code></p>
+      <ul>
+        <li>The cached part is the full earlier request, if it is at least as long as the cache minimum.</li>
+        <li>The new part costs the write price, and the cached part costs the read price.</li>
+      </ul>
+
+      <div class="widget" id="w1">
+        <div class="stage"><svg viewBox="0 0 800 280" id="w1-svg" role="img" aria-label="Bars of billed input for each of the 6 calls"></svg></div>
+        <div class="legend-row"><span><i style="background:var(--muted)"></i>Measured input</span><span><i style="background:var(--accent)"></i>Billed, new part</span><span><i style="background:var(--blue)"></i>Billed, cached part</span></div>
+        <div class="controls">
+          <div class="presets">
+            <button class="icon-btn" type="button" data-preset="none">No cache</button>
+            <button class="icon-btn" type="button" data-preset="hydrogen">Gemini 4 Hydrogen</button>
+            <button class="icon-btn" type="button" data-preset="gpt56">OpenAI GPT-5.6+</button>
+            <button class="icon-btn" type="button" data-preset="sol">OpenAI Sol class</button>
+          </div>
+          <div class="control"><label for="w1-min">Cache minimum</label><input id="w1-min" type="range" min="0" max="8192" step="128" value="4096"><output for="w1-min">4096</output></div>
+          <div class="control"><label for="w1-read">Read price (×)</label><input id="w1-read" type="range" min="0.025" max="1" step="0.025" value="0.05"><output for="w1-read">0.05</output></div>
+          <div class="control"><label for="w1-write">Write price (×)</label><input id="w1-write" type="range" min="1" max="2.5" step="0.05" value="1"><output for="w1-write">1.00</output></div>
+          <ul class="chips" style="margin:4px 0 0">
+            <li class="chip">Billed input: <b id="w1-billed">0</b></li>
+            <li class="chip">Share of 28,137: <b id="w1-share">0%</b></li>
+            <li class="chip">Calls with a cache hit: <b id="w1-hits">0</b></li>
+          </ul>
+        </div>
+      </div>
+      <p class="credit" style="margin-bottom:28px">Select a preset or move the controls. The bars show calculated values from the formula above, not measured values. The input of each call comes from the measured Frigate chat.</p>
+
+      <figure class="numbered">
+        <div class="frame"><div class="chart-box"><canvas id="c1" aria-label="Billed input per call under three pricing rules"></canvas></div></div>
+        <figcaption>Billed input of each call under three rules. Calculated values, not measured values: the formula above applied to the measured input of each call. The Hydrogen line stays high for calls 2 to 4 because those prefixes are below 4,096 tokens.</figcaption>
+      </figure>
+
+      <div class="callout note">
+        <span class="tag">Note</span>
+        <div><p>The system prompt of Frigate holds a time from turn 1. Within one chat, this time does not change, so the cache works. But each new chat starts with a new time, so the first call of a new chat never gets a cache hit. If you move the time to the end, OpenAI can cache the ~2,940-token start of every chat.</p></div>
+      </div>
+
+      <div class="check" data-answer="b">
+        <span class="label">Check-in · Prefix caching</span>
+        <p class="q">On Gemini 4 Hydrogen, call 4 has an input of 4,889 tokens. The call before it had 3,635 tokens. How many tokens of call 4 come from the cache?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>3,635</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>0</span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>4,889</span></button>
+        </div>
+        <div class="why"><p>The repeated prefix is 3,635 tokens, which is less than the 4,096-token minimum of Hydrogen. Thus, no part of call 4 comes from the cache. Answer A is correct for OpenAI, where the minimum is 1,024 tokens.</p></div>
+      </div>
+    </section>
+
+    <!-- ================= SELF-HOSTED ================= -->
+    <section class="chapter" id="kv-reuse" data-short="Local KV reuse">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>A local server keeps the state as a KV cache</h2>
+      <p>On llama.cpp and Ollama, the model keeps the state of the chat. The KV cache holds the internal values of all tokens that the model read. When a new request starts with the same tokens, the server reads only the new part.</p>
+
+      <figure class="numbered">
+        <div class="frame pad">
+          <svg viewBox="0 0 820 260" role="img" aria-labelledby="k1t">
+            <title id="k1t">A slot holds the KV cache of call 5. Call 6 matches the first part, and the server does prefill only for the new tail.</title>
+            <text x="20" y="30" class="sm">SLOT AFTER CALL 5 (KV CACHE)</text>
+            <rect x="20" y="40" width="490" height="44" rx="10" class="box-b"/>
+            <text x="265" y="68" text-anchor="middle" class="code">4,978 tokens: system · tools · history · image</text>
+            <text x="20" y="130" class="sm">CALL 6 (REQUEST)</text>
+            <rect x="20" y="140" width="490" height="44" rx="10" class="box-b"/>
+            <text x="265" y="168" text-anchor="middle" class="code">same 4,978 tokens</text>
+            <rect x="516" y="140" width="284" height="44" rx="10" class="box-a"/>
+            <text x="658" y="168" text-anchor="middle" class="code-a">new tail: 3,068 tokens</text>
+            <path d="M265 84 V136" class="wire dash"/>
+            <g class="pill" transform="translate(275 98)"><rect width="190" height="24" rx="6"/><text x="95" y="16.5" text-anchor="middle">match: cache_n = 4,978</text></g>
+            <text x="658" y="214" text-anchor="middle" class="sm">only this part goes through prefill</text>
+            <text x="658" y="232" text-anchor="middle" class="code">prompt_n = 3,068</text>
+          </svg>
+        </div>
+        <figcaption>Prefix reuse in a llama.cpp slot. The values come from the measured chat. The server reports the reused part as <code>timings.cache_n</code> and the new part as <code>timings.prompt_n</code>.</figcaption>
+      </figure>
+
+      <p>A local server sends no bill. Thus, the gain is time: the <dfn data-term="prefill">prefill</dfn> step reads fewer tokens before the first output token. But the state stays only while the model stays in memory.</p>
+
+      <div class="table-wrap"><table>
+        <thead><tr><th>Server</th><th>What keeps the state</th><th>What can lose it</th></tr></thead>
+        <tbody>
+          <tr><td>llama.cpp</td><td><code>cache_prompt</code> is on by default. Images match by a SHA-256 hash of their bytes.</td><td>A short <code>--sleep-idle-seconds</code>. A chat template that writes old turns in a different form.</td></tr>
+          <tr><td>Ollama</td><td>The runner reuses the longest common prefix while the model stays loaded.</td><td><code>keep_alive</code> of 5 minutes (default). A change of <code>num_ctx</code>. A context that is too small for the chat.</td></tr>
+          <tr><td>vLLM, SGLang</td><td>Automatic prefix caching and RadixAttention. Image hashes are part of the block key.</td><td>Eviction under memory pressure.</td></tr>
+        </tbody>
+      </table></div>
+
+      <p>Research systems go further. Pensieve keeps chat KV data in GPU and CPU memory and gives 1.14× to 3.0× more throughput. CachedAttention stores it on DRAM and SSD between turns and cuts the time to first token by up to 87%. InferCept found that a full recompute after tool calls takes 37% to 40% of model time. These gains are largest with many users at the same time. A home GPU with one chat is the simple case.</p>
+
+      <div class="check" data-answer="a">
+        <span class="label">Check-in · Local KV reuse</span>
+        <p class="q">A user asks a question on Ollama, waits 8 minutes, and asks the next question. Nobody changed the settings. What happens to the chat state?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>The model unloads after 5 minutes, so the server reads the full chat again</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>The server reads only the new question, because the KV cache stays on disk</span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>The server rejects the request, because the state expired</span></button>
+        </div>
+        <div class="why"><p>The default <code>keep_alive</code> is 5 minutes. After that, Ollama unloads the model and its KV cache. The next request works, but it does a full prefill. Send a longer <code>keep_alive</code> to keep the state.</p></div>
+      </div>
+    </section>
+
+    <!-- ================= CONTEXT REDUCTION ================= -->
+    <section class="chapter" id="reduction" data-short="Context reduction">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Only fewer tokens make the count smaller</h2>
+      <p>Caching changes the price of repeated tokens. Context reduction removes tokens, so it works on every provider. But each change to old messages stops the cache at that point. Thus, change the history rarely, in large steps, and only when a new user question starts.</p>
+
+      <div class="fig-grid">
+        <figure>
+          <div class="frame warm"><svg viewBox="0 0 480 270" role="img" aria-label="Before: the history keeps a 1,143-token image and a 2,952-token signature from answered questions.">
+            <text x="20" y="28" class="sm">CALL 7 WITHOUT REDUCTION</text>
+            <rect x="20" y="40" width="440" height="30" rx="8" class="box"/><text x="32" y="60" class="code">system + 12 tools        ≈ 2,955</text>
+            <rect x="20" y="78" width="440" height="30" rx="8" class="box"/><text x="32" y="98" class="code">question 1 + answer       ≈ 650</text>
+            <rect x="20" y="116" width="440" height="30" rx="8" class="box-a"/><text x="32" y="136" class="code-a">image from question 2     1,143</text>
+            <rect x="20" y="154" width="440" height="30" rx="8" class="box-a"/><text x="32" y="174" class="code-a">signature from question 3 2,952</text>
+            <rect x="20" y="192" width="440" height="30" rx="8" class="box"/><text x="32" y="212" class="code">new question 4</text>
+            <text x="240" y="252" text-anchor="middle" class="lbl">≈ 7,800 tokens</text>
+          </svg></div>
+          <div class="sub"><span class="l">A</span> Before</div>
+          <figcaption>The old image and the old signature go to the model on every later call.</figcaption>
+        </figure>
+        <figure>
+          <div class="frame warm"><svg viewBox="0 0 480 270" role="img" aria-label="After: completed questions become short text notes, and the image and signature are removed.">
+            <text x="20" y="28" class="sm">CALL 7 WITH OBSERVATION MASKING</text>
+            <rect x="20" y="40" width="440" height="30" rx="8" class="box"/><text x="32" y="60" class="code">system + 12 tools        ≈ 2,955</text>
+            <rect x="20" y="78" width="440" height="30" rx="8" class="box"/><text x="32" y="98" class="code">question 1 + answer       ≈ 650</text>
+            <rect x="20" y="116" width="440" height="30" rx="8" class="box-b"/><text x="32" y="136" class="code">"[snapshot omitted] …"     ≈ 30</text>
+            <rect x="20" y="154" width="440" height="30" rx="8" class="box-b"/><text x="32" y="174" class="code">"export failed: …"         ≈ 40</text>
+            <rect x="20" y="192" width="440" height="30" rx="8" class="box"/><text x="32" y="212" class="code">new question 4</text>
+            <text x="240" y="252" text-anchor="middle" class="lbl">≈ 3,800 tokens</text>
+          </svg></div>
+          <div class="sub"><span class="l">B</span> After</div>
+          <figcaption>Answered questions become short text. The token count of each later call falls by approximately 4,000.</figcaption>
+        </figure>
+      </div>
+      <p class="credit">The sizes of the image and the signature come from the measured chat. The other sizes and the note texts are approximate examples.</p>
+
+      <p><dfn data-term="observation masking">Observation masking</dfn> replaces old tool output with a short note. In a study on SWE-bench agents, it cut the cost by half and gave the same or better results than LLM summaries. Summaries added more calls. But no study measures this method for images in a chat like Frigate.</p>
+      <p>The <dfn data-term="thought signature">thought signature</dfn> is the largest target on Gemini. One signature in the measured chat was 2,952 tokens. A Google page says that Gemini checks signatures only in the current turn. We did not get access to that page for a direct check. Thus, the safe form is to change answered questions into plain text, with no function call left behind.</p>
+
+      <div class="callout caution">
+        <span class="tag">Caution</span>
+        <div><p>Do not change the history in the middle of a tool loop. Gemini rejects a function call without its signature, and each change stops the cache from that point.</p></div>
+      </div>
+
+      <div class="check" data-answer="b">
+        <span class="label">Check-in · Context reduction</span>
+        <p class="q">On which provider does masking at question boundaries give up the most cache value?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>Gemini 4 Hydrogen, because its read price is the lowest</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>OpenAI GPT-5.6+, because almost every call gets cache hits there</span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>Ollama, because the tokens are not billed</span></button>
+        </div>
+        <div class="why"><p>With a 1,024-token minimum, OpenAI caches nearly all repeated tokens. A change turns cheap reads into new writes. On Hydrogen, most calls are below 4,096 tokens and get no hits, so masking costs almost no cache value.</p></div>
+      </div>
+    </section>
+
+    <!-- ================= WHAT TO DO ================= -->
+    <section class="chapter" id="procedure" data-short="What to do">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>What to do for each provider</h2>
+      <p>Start with measurement on every provider, because all savings in this manual come from calculation, not from measurement. Then use the steps for your provider.</p>
+
+      <h3>All providers</h3>
+      <ol class="steps">
+        <li>Log the cached tokens of each call.</li>
+        <li>Use <code>cached_tokens</code> for OpenAI and Azure.</li>
+        <li>Use <code>cachedContentTokenCount</code> for Gemini. If the field is not there, the value is 0.</li>
+        <li>Use <code>timings.cache_n</code> for llama.cpp.</li>
+        <li>Keep the system prompt and the tool list byte-identical.</li>
+      </ol>
+
+      <div class="table-wrap"><table>
+        <thead><tr><th>Provider</th><th>First step</th><th>Next steps</th></tr></thead>
+        <tbody>
+          <tr><td>Gemini 4 Hydrogen</td><td>Change answered questions into plain text. Remove their images and signatures.</td><td>Make tool results compact. Do not move to the Interactions API to save money.</td></tr>
+          <tr><td>OpenAI</td><td>Move the time out of the system prompt.</td><td>Keep the default 30-minute cache. Mask old images less often than on Gemini. Do not use <code>previous_response_id</code>.</td></tr>
+          <tr><td>Azure OpenAI</td><td>Do the OpenAI steps.</td><td>On gpt-5.4 and older, set <code>prompt_cache_retention</code> to <code>24h</code>. The default cache clears after 5 to 10 idle minutes.</td></tr>
+          <tr><td>Ollama</td><td>Send a longer <code>keep_alive</code>, for example 30 minutes.</td><td>Set a large, fixed <code>num_ctx</code>.</td></tr>
+          <tr><td>llama.cpp</td><td>Make sure that <code>cache_n</code> grows with each call.</td><td>Do not set a short idle sleep. Watch for a chat template that rewrites old turns.</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="check" data-answer="c">
+        <span class="label">Check-in · What to do</span>
+        <p class="q">Your Gemini logs show no <code>cachedContentTokenCount</code> field on calls 2 to 4. What does this tell you?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>The logger is broken, because Gemini always sends the field</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>Implicit caching is off for this key</span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>Those calls had 0 cached tokens, as the 4,096-token minimum predicts</span></button>
+        </div>
+        <div class="why"><p>Gemini does not send the field when the value is 0. Calls 2 to 4 repeat prefixes of fewer than 4,096 tokens, so 0 is the expected result. Examine calls 5 and 6 to make sure that the cache works.</p></div>
+      </div>
+    </section>
+
+    <!-- ================= CHECKLIST ================= -->
+    <section class="chapter" id="checklist" data-short="Checklist">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>What you can do now</h2>
+      <ul class="checklist">
+        <li><label><input type="checkbox"><span>I can explain why a stateful API makes the upload smaller but not the bill.</span></label></li>
+        <li><label><input type="checkbox"><span>I can calculate the billed input of a chat from the cache minimum, the read price, and the write price.</span></label></li>
+        <li><label><input type="checkbox"><span>I can keep the KV cache of a local server alive between questions.</span></label></li>
+        <li><label><input type="checkbox"><span>I can say when to mask old images and signatures, and when not to.</span></label></li>
+        <li><label><input type="checkbox"><span>I can choose the first step for each Frigate provider.</span></label></li>
+      </ul>
+    </section>
+
+    <!-- ================= GO FURTHER ================= -->
+    <section class="chapter" id="go-further" data-short="Go further">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Go further</h2>
+      <div class="explore">
+        <div class="card"><span class="label">Deeper</span><h3>Measure real cache hits</h3><p>Add the cached-token fields to the Frigate logs and run the same three questions on two providers. Compare the result with the calculator above.</p></div>
+        <div class="card"><span class="label">Wider</span><h3>Stateful LLM serving</h3><p>Read Pensieve, CachedAttention, InferCept, and Continuum. Learn how servers keep KV data for many users and for tool calls.</p></div>
+        <div class="card"><span class="label">Hands-on</span><h3>Mask answered questions</h3><p>Write a function that changes answered questions into text. Then test follow-up questions that refer to earlier results.</p></div>
+      </div>
+      <h4>Sources</h4>
+      <ol>
+        <li data-ste="skip"><a href="https://developers.openai.com/api/docs/guides/conversation-state">OpenAI: Conversation state</a></li>
+        <li data-ste="skip"><a href="https://developers.openai.com/api/docs/guides/prompt-caching">OpenAI: Prompt caching</a></li>
+        <li data-ste="skip"><a href="https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/prompt-caching">Azure OpenAI: Prompt caching</a></li>
+        <li data-ste="skip"><a href="https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/capabilities/interactions/developer-guide">Google: Interactions API developer guide</a></li>
+        <li data-ste="skip"><a href="https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/context-cache/context-cache-overview">Google: Context cache overview</a></li>
+        <li data-ste="skip"><a href="https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-hydrogen">Google: Gemini 4 Hydrogen</a></li>
+        <li data-ste="skip"><a href="https://raw.githubusercontent.com/ggml-org/llama.cpp/master/tools/server/README.md">llama.cpp server README</a></li>
+        <li data-ste="skip"><a href="https://raw.githubusercontent.com/ollama/ollama/main/docs/faq.mdx">Ollama FAQ</a></li>
+        <li data-ste="skip"><a href="https://usenix.org/conference/atc24/presentation/gao-bin-cost">CachedAttention, USENIX ATC 2024</a></li>
+        <li data-ste="skip"><a href="https://arxiv.org/html/2511.02230v2">Continuum, arXiv 2511.02230</a></li>
+        <li data-ste="skip"><a href="https://www.alphaxiv.org/abs/2508.21433">The Complexity Trap, arXiv 2508.21433</a></li>
+        <li data-ste="skip"><a href="https://www.alphaxiv.org/abs/2601.06007">Don't Break the Cache, arXiv 2601.06007</a></li>
+      </ol>
+    </section>
+
+    <!-- ================= GLOSSARY ================= -->
+    <section class="chapter" id="glossary" data-short="Glossary">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Glossary</h2>
+      <p>This page uses these technical nouns. Each name has one meaning on this page.</p>
+      <dl class="glossary">
+        <dt>cache minimum</dt><dd>The shortest repeated prefix, in tokens, that a provider puts in its cache.</dd>
+        <dt>cache read</dt><dd>A token that comes from the cache, billed at a fraction of the normal input price.</dd>
+        <dt>cache write</dt><dd>A new token that goes into the cache, sometimes billed above the normal input price.</dd>
+        <dt>context reduction</dt><dd>A change to the history that removes tokens, for example old images or old signatures.</dd>
+        <dt>KV cache</dt><dd>The internal values that a model keeps for each token that it read, so it does not read that token again.</dd>
+        <dt>observation masking</dt><dd>The replacement of old tool output with a short note.</dd>
+        <dt>prefill</dt><dd>The step in which the model reads the input tokens before it writes the first output token.</dd>
+        <dt>prefix caching</dt><dd>A provider feature that bills the identical start of a request at a lower price.</dd>
+        <dt>stateful API</dt><dd>An API that stores the conversation at the provider and lets the client send only an ID and the new turn.</dd>
+        <dt>thought signature</dt><dd>An encrypted form of the thoughts of Gemini, which Gemini needs again on each later function call.</dd>
+      </dl>
+    </section>
+
+    <footer class="page-foot">
+      <span>LLM state · Rev 1 · 1 December 2026</span>
+      <a href="../../">All lessons →</a>
+    </footer>
+  </main>
+  </div>
+</div>
+
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  // Measured input tokens of the 6 calls (Frigate chat, gemini-4-hydrogen, 1 Dec 2026)
+  const P = [2995, 3594, 3635, 4889, 4978, 8046];
+  const TOTAL = P.reduce((a, b) => a + b, 0);
+
+  // billed tokens per call under a cache rule
+  function billed(min, read, write) {
+    return P.map((p, k) => {
+      const cached = k > 0 && P[k - 1] >= min ? P[k - 1] : 0;
+      return { cached, newPart: p - cached, cachedCost: cached * read, newCost: (p - cached) * write };
+    });
+  }
+
+  // ---------- widget ----------
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.getElementById("w1-svg");
+  const ctl = { min: document.getElementById("w1-min"), read: document.getElementById("w1-read"), write: document.getElementById("w1-write") };
+  const mk = (tag, a, t) => { const n = document.createElementNS(NS, tag); for (const k in a) n.setAttribute(k, a[k]); if (t !== undefined) n.textContent = t; return n; };
+
+  function draw() {
+    const min = +ctl.min.value, read = +ctl.read.value, write = +ctl.write.value;
+    ctl.min.nextElementSibling.textContent = min;
+    ctl.read.nextElementSibling.textContent = read.toFixed(3).replace(/0$/, "");
+    ctl.write.nextElementSibling.textContent = write.toFixed(2);
+    const rows = billed(min, read, write);
+    const sum = rows.reduce((a, r) => a + r.cachedCost + r.newCost, 0);
+    document.getElementById("w1-billed").textContent = Math.round(sum).toLocaleString("en-US");
+    document.getElementById("w1-share").textContent = Math.round((sum / TOTAL) * 100) + "%";
+    document.getElementById("w1-hits").textContent = rows.filter((r) => r.cached > 0).length + " of 6";
+
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    const W = 800, H = 280, left = 64, right = 16, top = 16, bottom = 36, maxY = 10000;
+    const plotH = H - top - bottom, plotW = W - left - right;
+    for (let g = 0; g <= maxY; g += 2500) {
+      const y = top + plotH - (g / maxY) * plotH;
+      svg.appendChild(mk("line", { x1: left, x2: W - right, y1: y, y2: y, stroke: "var(--line)", "stroke-width": 1 }));
+      svg.appendChild(mk("text", { x: left - 8, y: y + 4, "text-anchor": "end", class: "mono", "font-size": 12, fill: "var(--muted)" }, g.toLocaleString("en-US")));
+    }
+    const slot = plotW / 6, bw = Math.min(34, slot * 0.3);
+    rows.forEach((r, i) => {
+      const x0 = left + slot * i + slot / 2 - bw - 3;
+      const hM = (P[i] / maxY) * plotH;
+      svg.appendChild(mk("rect", { x: x0, y: top + plotH - hM, width: bw, height: hM, fill: "var(--muted)", rx: 2, opacity: 0.55 }));
+      const x1 = x0 + bw + 6;
+      const hN = (r.newCost / maxY) * plotH, hC = (r.cachedCost / maxY) * plotH;
+      svg.appendChild(mk("rect", { x: x1, y: top + plotH - hN, width: bw, height: hN, fill: "var(--accent)", rx: 2 }));
+      if (hC > 0) svg.appendChild(mk("rect", { x: x1, y: top + plotH - hN - hC, width: bw, height: hC, fill: "var(--blue)", rx: 2 }));
+      svg.appendChild(mk("text", { x: x1 + bw / 2, y: top + plotH - hN - hC - 6, "text-anchor": "middle", class: "mono", "font-size": 11, fill: "var(--ink)" }, Math.round(r.newCost + r.cachedCost).toLocaleString("en-US")));
+      svg.appendChild(mk("text", { x: left + slot * i + slot / 2, y: H - 12, "text-anchor": "middle", "font-size": 13, fill: "var(--muted)" }, "call " + (i + 1)));
+    });
+  }
+  const PRESETS = { none: [8192, 1, 1], hydrogen: [4096, 0.05, 1], gpt56: [1024, 0.1, 1.25], sol: [1024, 0.05, 1.25] };
+  document.querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("click", () => {
+    const [m, r, w] = PRESETS[b.dataset.preset];
+    ctl.min.value = m; ctl.read.value = r; ctl.write.value = w; draw();
+  }));
+  Object.values(ctl).forEach((c) => c.addEventListener("input", draw));
+  draw();
+
+  // ---------- chart ----------
+  const series = (min, read, write) => billed(min, read, write).map((r) => Math.round(r.cachedCost + r.newCost));
+  Manual.chart("c1", (c) => ({
+    type: "line",
+    data: {
+      labels: ["Call 1", "Call 2", "Call 3", "Call 4", "Call 5", "Call 6"],
+      datasets: [
+        { label: "No cache (measured input)", data: P, borderColor: c.muted, backgroundColor: c.muted, tension: 0, pointRadius: 3 },
+        { label: "Gemini 4 Hydrogen rule", data: series(4096, 0.05, 1), borderColor: c.accent, backgroundColor: c.accent, tension: 0, pointRadius: 3 },
+        { label: "OpenAI GPT-5.6+ rule", data: series(1024, 0.1, 1.25), borderColor: c.blue, backgroundColor: c.blue, tension: 0, pointRadius: 3 },
+      ],
+    },
+    options: {
+      plugins: { legend: { labels: { color: c.ink } } },
+      scales: {
+        x: { grid: { color: c.line }, ticks: { color: c.muted } },
+        y: { beginAtZero: true, title: { display: true, text: "Billed input (token equivalents)", color: c.muted }, grid: { color: c.line }, ticks: { color: c.muted } },
+      },
+    },
+  }));
+});
+</script>
+</body>
+</html>

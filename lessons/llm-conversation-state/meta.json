@@ -1,0 +1,1 @@
+{"title": "Why stateful LLM APIs do not cut the bill", "short": "LLM state", "summary": "Stateful APIs, prefix caching, self-hosted KV reuse and context reduction for a tool-calling chat loop, with the cost math.", "date": "2026-12-01", "level": "Intermediate", "minutes": 30, "tags": ["llm", "prompt caching", "kv cache", "tokens", "frigate"]}
