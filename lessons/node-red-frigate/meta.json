@@ -1,0 +1,1 @@
+{"title": "Automate Frigate with Node-RED", "short": "Node-RED", "summary": "Node-RED flows, Frigate's MQTT review messages, and a tested flow that alerts on GenAI threat levels.", "date": "2026-12-02", "level": "Intro", "minutes": 30, "tags": ["node-red", "mqtt", "frigate", "home automation"]}

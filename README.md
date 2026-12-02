@@ -11,6 +11,7 @@ charts, interactive models, and a check-in question after each chapter.
 
 | Page | What it covers | Level | Date |
 |---|---|---|---|
+| [Automate Frigate with Node-RED](https://shrivardhan232006.github.io/ste-learn/lessons/node-red-frigate/) | Node-RED flows, Frigate's MQTT review messages, and a tested flow that alerts on GenAI threat levels. | Intro | 2026-12-02 |
 | [Why stateful LLM APIs do not cut the bill](https://shrivardhan232006.github.io/ste-learn/lessons/llm-conversation-state/) | Stateful APIs, prefix caching, self-hosted KV reuse and context reduction for a tool-calling chat loop, with the cost math. | Intermediate | 2026-12-01 |
 | [How the Frigate GenAI and chat pipeline works](https://shrivardhan232006.github.io/ste-learn/lessons/frigate-genai-pipeline/) | How Frigate builds model context, runs the tool-call loop, talks to each provider, and where the input tokens go. | Advanced | 2026-12-01 |
 | [How a Four-Stroke Engine Works](https://shrivardhan232006.github.io/ste-learn/lessons/four-stroke-engine/) | The parts, the four strokes, the crank model, and the ideal Otto cycle with its efficiency. | Intro | 2026-10-27 |
@@ -23,4 +24,4 @@ charts, interactive models, and a check-in question after each chapter.
   the `ste-learning` skill (`scripts/build_index.py`) each time a lesson is published.
 - Progress (check-ins and checklists) is saved only in your browser.
 
-_Last update: 2026-12-01 · 3 lessons._
+_Last update: 2026-12-02 · 4 lessons._

@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Node-RED · STE Study Manual</title>
+<meta name="description" content="Node-RED flows, Frigate's MQTT review messages, and a tested flow that alerts on GenAI threat levels.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M7 9 L25 6 L27 24 L5 26 Z' fill='%23fbeae3' stroke='%23d97757' stroke-width='2.5' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="../../assets/manual.css">
+<script src="../../assets/manual.js" defer></script>
+<style>
+  svg .lbl { font: 600 15px var(--sans); fill: var(--ink); }
+  svg .sm { font: 500 12.5px var(--sans); fill: var(--muted); }
+  svg .code { font: 500 12.5px var(--mono); fill: var(--ink); }
+  svg .node { fill: var(--panel); stroke: var(--line-2); stroke-width: 2; }
+  svg .node-a { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2; }
+  svg .node-b { fill: var(--blue-soft); stroke: var(--blue); stroke-width: 2; }
+  svg .port { fill: var(--bg); stroke: var(--muted); stroke-width: 2; }
+  svg .wire { stroke: var(--muted); stroke-width: 2.5; fill: none; }
+  svg .wire.on { stroke: var(--accent); stroke-width: 3.5; }
+  svg .node.on { fill: var(--accent-soft); stroke: var(--accent); }
+  main p code, main li code, main td code { overflow-wrap: anywhere; }
+  pre.flow { max-height: 340px; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; font: 12px/1.45 var(--mono); }
+  .ctl-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .ctl-row label { font-size: 15px; min-width: 120px; }
+  .seg { display: flex; flex-wrap: wrap; gap: 6px; }
+  .seg button[aria-pressed=true] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
+  .out { font: 500 14px var(--mono); background: var(--panel); border-radius: 10px; padding: 10px 12px; }
+</style>
+</head>
+<body>
+<div class="scrim"></div>
+
+<header class="topbar">
+  <a class="brand" href="../../">
+    <svg viewBox="0 0 42 42" aria-hidden="true">
+      <rect x="4" y="15" width="12" height="12" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2.2"/>
+      <rect x="26" y="6" width="12" height="12" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2.2"/>
+      <rect x="26" y="24" width="12" height="12" rx="3" fill="var(--bg)" stroke="var(--accent)" stroke-width="2.2"/>
+      <path d="M16 21 C21 21 21 12 26 12 M16 21 C21 21 21 30 26 30" fill="none" stroke="var(--accent)" stroke-width="2.2"/>
+    </svg>
+    <span class="brand-title">Node-RED</span>
+  </a>
+  <button class="icon-btn" data-action="menu" aria-label="Open contents">Contents</button>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" aria-label="Contents">
+    <a class="brand" href="../../" title="All lessons">
+      <svg viewBox="0 0 42 42" aria-hidden="true">
+        <rect x="4" y="15" width="12" height="12" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2.2"/>
+        <rect x="26" y="6" width="12" height="12" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2.2"/>
+        <rect x="26" y="24" width="12" height="12" rx="3" fill="var(--bg)" stroke="var(--accent)" stroke-width="2.2"/>
+        <path d="M16 21 C21 21 21 12 26 12 M16 21 C21 21 21 30 26 30" fill="none" stroke="var(--accent)" stroke-width="2.2"/>
+      </svg>
+      <div>
+        <div class="brand-title">Node-RED</div>
+        <div class="brand-sub">Study manual · Rev 1</div>
+      </div>
+    </a>
+    <nav><ol class="toc"></ol></nav>
+    <div class="progress-card" aria-live="polite">
+      <div class="row"><span>Learning checklist</span><span class="count">0 / 0</span></div>
+      <div class="bar"><i></i></div>
+    </div>
+    <div class="side-tools">
+      <button class="icon-btn" data-action="theme" type="button">Theme</button>
+      <button class="icon-btn" data-action="reset" type="button">Reset</button>
+      <a class="icon-btn" href="../../" style="text-decoration:none">All lessons</a>
+    </div>
+    <p class="side-note">Written in ASD-STE100 Simplified Technical English. Sources: Node-RED documentation, Frigate MQTT documentation and source code, 2 December 2026.</p>
+  </aside>
+
+  <div class="content">
+  <main>
+    <p class="eyebrow">Study manual · ASD-STE100 style · DEC 2026</p>
+    <h1>Automate Frigate with Node-RED</h1>
+    <p class="lede">Frigate sends a message each time a camera event starts, changes, or ends. Node-RED catches these messages and decides what to do with them. This manual shows how a Node-RED flow works, which Frigate messages to use, and how to build a flow that alerts you about a threat. We tested the flow in this manual with sample Frigate messages.</p>
+
+    <ul class="chips">
+      <li class="chip">Level: <b>Intro</b></li>
+      <li class="chip">Time: <b>30 min</b></li>
+      <li class="chip">Goal: <b>Build one Frigate alert flow</b></li>
+    </ul>
+
+    <div class="key-idea">
+      <span class="label">The one idea</span>
+      <p class="big">In a Node-RED flow, each Frigate message enters at the left, and only the messages that pass every test come out at the right.</p>
+    </div>
+
+    <!-- ============ SUMMARY ============ -->
+    <section class="chapter" id="summary" data-short="Summary">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Summary</h2>
+      <p><dfn data-term="Node-RED">Node-RED</dfn> is a free tool that runs in a web browser. You build an automation from boxes and lines, not from a full program. Frigate publishes its events on <dfn data-term="MQTT">MQTT</dfn>, and Node-RED reads them. Then Node-RED can send a notification, turn on a light, or change a Frigate setting.</p>
+      <ul>
+        <li>A <dfn data-term="flow">flow</dfn> is a set of <dfn data-term="node">nodes</dfn> that <dfn data-term="wire">wires</dfn> connect.</li>
+        <li>Each event moves through the flow as one <dfn data-term="message">message</dfn>. The data is in <code>msg.payload</code>.</li>
+        <li>For alerts, use the Frigate topic <code>frigate/reviews</code>. Its GenAI message has the type <code>genai</code> and contains a threat level from 0 to 2.</li>
+        <li>A <dfn data-term="switch node">switch node</dfn> stops the messages that you do not want. A <dfn data-term="change node">change node</dfn> writes the alert text.</li>
+      </ul>
+    </section>
+
+    <!-- ============ BASICS ============ -->
+    <section class="chapter" id="basics" data-short="How a flow works">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>How a Node-RED flow works</h2>
+      <p>A flow moves one message at a time from left to right. Each node gets a message at its input, does one job, and sends the message from its output. The wire tells Node-RED which node gets the message next.</p>
+
+      <figure class="numbered">
+        <div class="frame pad">
+          <svg viewBox="0 0 820 300" role="img" aria-labelledby="b1t">
+            <title id="b1t">A simple flow: an MQTT input node, a switch node, a change node and a debug node, connected by wires, with the message object shown under them.</title>
+            <path d="M190 90 H260" class="wire"/>
+            <path d="M400 90 H470" class="wire"/>
+            <path d="M610 90 H680" class="wire"/>
+            <rect x="40" y="60" width="150" height="60" rx="12" class="node-b"/><text x="115" y="88" text-anchor="middle" class="lbl">mqtt in</text><text x="115" y="108" text-anchor="middle" class="sm">frigate/reviews</text>
+            <rect x="260" y="60" width="140" height="60" rx="12" class="node"/><text x="330" y="88" text-anchor="middle" class="lbl">switch</text><text x="330" y="108" text-anchor="middle" class="sm">pass or stop</text>
+            <rect x="470" y="60" width="140" height="60" rx="12" class="node"/><text x="540" y="88" text-anchor="middle" class="lbl">change</text><text x="540" y="108" text-anchor="middle" class="sm">write the text</text>
+            <rect x="680" y="60" width="120" height="60" rx="12" class="node-a"/><text x="740" y="88" text-anchor="middle" class="lbl">debug</text><text x="740" y="108" text-anchor="middle" class="sm">show it</text>
+            <circle cx="190" cy="90" r="6" class="port"/><circle cx="260" cy="90" r="6" class="port"/><circle cx="400" cy="90" r="6" class="port"/><circle cx="470" cy="90" r="6" class="port"/><circle cx="610" cy="90" r="6" class="port"/><circle cx="680" cy="90" r="6" class="port"/>
+            <rect x="40" y="170" width="760" height="100" rx="12" class="node"/>
+            <text x="60" y="196" class="sm">THE MESSAGE (msg) THAT MOVES ALONG THE WIRES</text>
+            <text x="60" y="222" class="code">msg.topic   = "frigate/reviews"</text>
+            <text x="60" y="246" class="code">msg.payload = { "type": "new", "after": { "camera": "front_door", "severity": "alert", ... } }</text>
+            <g class="callout-num" transform="translate(40 60)"><circle r="14"/><text>1</text></g>
+            <g class="callout-num" transform="translate(260 60)"><circle r="14"/><text>2</text></g>
+            <g class="callout-num" transform="translate(680 60)"><circle r="14"/><text>3</text></g>
+          </svg>
+        </div>
+        <figcaption>One flow. (1) The <code>mqtt in</code> node gets each Frigate message from the broker. (2) The switch node lets only some messages continue. (3) The debug node shows the result in the Debug sidebar.</figcaption>
+      </figure>
+
+      <p>Every message is a JavaScript object with the name <code>msg</code>. By convention, the data is in <code>msg.payload</code>. The <code>mqtt in</code> node also puts the MQTT topic in <code>msg.topic</code>. Set its output to "a parsed JSON object". Then a switch node can read fields such as <code>msg.payload.after.severity</code>.</p>
+
+      <div class="table-wrap"><table>
+        <thead><tr><th>Part</th><th>What it does</th></tr></thead>
+        <tbody>
+          <tr><td>Node</td><td>Does one job. You put nodes on the workspace from the palette at the left.</td></tr>
+          <tr><td>Wire</td><td>Connects an output to the next input. A node can have more than one output.</td></tr>
+          <tr><td><dfn data-term="deploy">Deploy</dfn></td><td>The red button at the top right. Changes start to operate only after you click it.</td></tr>
+          <tr><td><dfn data-term="debug node">Debug node</dfn></td><td>Shows each message that it gets in the Debug sidebar. Use it to see the real data.</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="check" data-answer="b">
+        <span class="label">Check-in · How a flow works</span>
+        <p class="q">You connect a switch node after an <code>mqtt in</code> node, but the switch never sends a message. The output of the <code>mqtt in</code> node is "a String". What is the most likely cause?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>The switch node needs two outputs</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>The payload is text, so the switch cannot read a field such as <code>payload.after.severity</code></span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>Frigate sends messages only to Home Assistant</span></button>
+        </div>
+        <div class="why"><p>A string has no fields. Set the <code>mqtt in</code> output to a parsed JSON object, or add a JSON node. Then the switch can read the fields of the payload.</p></div>
+      </div>
+    </section>
+
+    <!-- ============ FRIGATE MQTT ============ -->
+    <section class="chapter" id="frigate-mqtt" data-short="Frigate messages">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>The Frigate messages to use</h2>
+      <p>Frigate publishes many MQTT topics, but <code>frigate/reviews</code> is the best one for alerts. One <dfn data-term="review item">review item</dfn> collects all objects of one activity on one camera. Thus, you get one alert for one visit, not one alert for each object.</p>
+
+      <figure class="numbered">
+        <div class="frame pad">
+          <svg viewBox="0 0 820 250" role="img" aria-labelledby="m1t">
+            <title id="m1t">The messages of one review item on a time line: new, update, end, and then genai.</title>
+            <path d="M40 120 H790" stroke="var(--line-2)" stroke-width="3"/>
+            <g>
+              <circle cx="90" cy="120" r="12" fill="var(--accent)"/><text x="90" y="88" text-anchor="middle" class="code">"new"</text><text x="90" y="160" text-anchor="middle" class="sm">activity starts</text><text x="90" y="178" text-anchor="middle" class="sm">severity: detection</text>
+              <circle cx="290" cy="120" r="12" fill="var(--muted)"/><text x="290" y="88" text-anchor="middle" class="code">"update"</text><text x="290" y="160" text-anchor="middle" class="sm">more objects, a zone,</text><text x="290" y="178" text-anchor="middle" class="sm">or severity becomes alert</text>
+              <circle cx="490" cy="120" r="12" fill="var(--muted)"/><text x="490" y="88" text-anchor="middle" class="code">"end"</text><text x="490" y="160" text-anchor="middle" class="sm">activity ends,</text><text x="490" y="178" text-anchor="middle" class="sm">end_time is set</text>
+              <circle cx="690" cy="120" r="12" fill="var(--blue)"/><text x="690" y="88" text-anchor="middle" class="code">"genai"</text><text x="690" y="160" text-anchor="middle" class="sm">description ready:</text><text x="690" y="178" text-anchor="middle" class="sm">title, scene, threat level</text>
+            </g>
+            <text x="40" y="226" class="sm">Every message has "before" and "after". Read "after" for the current state.</text>
+          </svg>
+        </div>
+        <figcaption>The messages for one review item on <code>frigate/reviews</code>. The <code>genai</code> message comes only if GenAI review descriptions are on, after the model writes its description.</figcaption>
+      </figure>
+
+      <div class="table-wrap"><table>
+        <thead><tr><th>Field (in <code>msg.payload</code>)</th><th>Example</th><th>Use</th></tr></thead>
+        <tbody>
+          <tr><td><code>type</code></td><td><code>new</code>, <code>update</code>, <code>end</code>, <code>genai</code></td><td>Tells which stage the message is.</td></tr>
+          <tr><td><code>after.camera</code></td><td><code>front_door</code></td><td>Filter by camera.</td></tr>
+          <tr><td><code>after.severity</code></td><td><code>alert</code> or <code>detection</code></td><td>Alerts are the important items.</td></tr>
+          <tr><td><code>after.data.objects</code></td><td><code>["person", "car"]</code></td><td>Filter by object type.</td></tr>
+          <tr><td><code>after.data.zones</code></td><td><code>["front_yard"]</code></td><td>Filter by zone.</td></tr>
+          <tr><td><code>after.data.metadata.potential_threat_level</code></td><td><code>0</code>, <code>1</code> or <code>2</code></td><td>Only in <code>genai</code> messages. 0 is normal, 1 needs review, 2 is a concern.</td></tr>
+          <tr><td><code>after.data.metadata.title</code></td><td>"Person tries the side gate at night"</td><td>A short text for the notification.</td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="callout note">
+        <span class="tag">Note</span>
+        <div><p>The Frigate documentation lists the types <code>new</code>, <code>update</code> and <code>end</code>. The type <code>genai</code> comes from the source code: <code>review_descriptions.py</code> sends it with the description in <code>after.data.metadata</code>.</p></div>
+      </div>
+
+      <p>Other useful topics are <code>frigate/events</code> for single tracked objects and <code>frigate/profile/set</code> to change the active profile. To send a command to Frigate, use an <code>mqtt out</code> node with that topic.</p>
+
+      <div class="check" data-answer="c">
+        <span class="label">Check-in · Frigate messages</span>
+        <p class="q">You want an alert only when the GenAI model thinks that an activity needs attention. Which message do you test?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>The <code>new</code> message, because it comes first</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>The <code>end</code> message, because the activity is complete</span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>The <code>genai</code> message, with <code>potential_threat_level</code> of 1 or more</span></button>
+        </div>
+        <div class="why"><p>Only the <code>genai</code> message contains the threat level. The <code>new</code> and <code>end</code> messages arrive before the model writes its description.</p></div>
+      </div>
+    </section>
+
+    <!-- ============ EXPLORE ============ -->
+    <section class="chapter" id="explore" data-short="Try the flow">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Try the flow</h2>
+      <p>This model copies the tested flow of the next chapter. Select a Frigate message. Then examine the path of the message and the result of the flow.</p>
+
+      <div class="widget" id="w1">
+        <div class="stage"><svg viewBox="0 0 820 260" id="w1-svg" role="img" aria-label="The alert flow with the path of the selected message"></svg></div>
+        <div class="controls">
+          <div class="ctl-row"><label>Message type</label><div class="seg" data-k="type"><button class="icon-btn" type="button" data-v="new">new</button><button class="icon-btn" type="button" data-v="update">update</button><button class="icon-btn" type="button" data-v="end">end</button><button class="icon-btn" type="button" data-v="genai">genai</button></div></div>
+          <div class="ctl-row"><label>Severity</label><div class="seg" data-k="sev"><button class="icon-btn" type="button" data-v="detection">detection</button><button class="icon-btn" type="button" data-v="alert">alert</button></div></div>
+          <div class="control"><label for="w1-t">Threat level</label><input id="w1-t" type="range" min="0" max="2" step="1" value="2"><output for="w1-t">2</output></div>
+          <div class="out" id="w1-out" aria-live="polite"></div>
+        </div>
+      </div>
+      <p class="credit" style="margin-bottom:28px">Select a message type and a severity, and move the threat level. The threat level applies only to <code>genai</code> messages.</p>
+
+      <div class="check" data-answer="a">
+        <span class="label">Check-in · Try the flow</span>
+        <p class="q">A <code>new</code> message arrives with severity <code>detection</code>. Later, an <code>update</code> message changes the severity to <code>alert</code>. How many alert notifications does this flow send?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>Zero, because the flow tests the severity only in <code>new</code> messages</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>One, from the <code>update</code> message</span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>Two, one for each message</span></button>
+        </div>
+        <div class="why"><p>The first switch sends only <code>new</code> and <code>genai</code> messages forward. The <code>new</code> message had severity <code>detection</code>, so it stopped. To catch this case, add <code>update</code> to the first switch and remember which review IDs already caused an alert.</p></div>
+      </div>
+    </section>
+
+    <!-- ============ BUILD ============ -->
+    <section class="chapter" id="build" data-short="Build the flow">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Build the alert flow</h2>
+      <p>This flow has two branches. One branch sends an alert when a new review item is an alert. The other branch sends an alert when the GenAI threat level is 1 or 2. We tested it with five sample Frigate messages, and it sent exactly the two expected alerts.</p>
+
+      <div class="callout caution">
+        <span class="tag">Caution</span>
+        <div><p>Do not connect a test flow to lights or sirens first. A wrong switch rule can send many alerts. Use debug nodes until the output is correct.</p></div>
+      </div>
+
+      <ol class="steps">
+        <li>Make sure that MQTT is on in the Frigate configuration.</li>
+        <li>Copy the flow JSON below.</li>
+        <li>In Node-RED, open the main menu and select Import.</li>
+        <li>Paste the JSON and select Import.</li>
+        <li>Open the "Frigate MQTT broker" node and type the address of your broker.</li>
+        <li>Click Deploy.</li>
+        <li>Open the Debug sidebar and wait for a camera event.</li>
+        <li>If the debug output is correct, replace each debug node with a notification node.</li>
+      </ol>
+
+      <details>
+        <summary>Flow JSON (tested, 9 nodes)</summary>
+        <pre class="flow" data-ste="skip" id="flowjson">Loading…</pre>
+      </details>
+
+      <div class="table-wrap"><table>
+        <thead><tr><th>Node</th><th>Setting</th></tr></thead>
+        <tbody>
+          <tr><td>mqtt in</td><td>Topic <code>frigate/reviews</code>, output "a parsed JSON object"</td></tr>
+          <tr><td>switch "message type?"</td><td><code>payload.type</code> = <code>new</code> (output 1) or <code>genai</code> (output 2)</td></tr>
+          <tr><td>switch "severity is alert?"</td><td><code>payload.after.severity</code> = <code>alert</code></td></tr>
+          <tr><td>switch "threat level ≥ 1?"</td><td><code>payload.after.data.metadata.potential_threat_level</code> ≥ 1</td></tr>
+          <tr><td>change nodes</td><td>Set <code>msg.payload</code> to a <dfn data-term="JSONata">JSONata</dfn> text, for example <code>'Threat ' &amp; payload.after.data.metadata.potential_threat_level &amp; ' on ' &amp; payload.after.camera</code></td></tr>
+        </tbody>
+      </table></div>
+
+      <p>Test result on Node-RED 4.1, with a local MQTT broker:</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Sample message</th><th>Debug output</th></tr></thead>
+        <tbody>
+          <tr><td><code>new</code>, detection</td><td>None</td></tr>
+          <tr><td><code>new</code>, alert, person and car</td><td><code>Alert on front_door: person, car</code></td></tr>
+          <tr><td><code>update</code></td><td>None</td></tr>
+          <tr><td><code>genai</code>, threat 0</td><td>None</td></tr>
+          <tr><td><code>genai</code>, threat 2</td><td><code>Threat 2 on front_door: Person tries the side gate at night</code></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="check" data-answer="b">
+        <span class="label">Check-in · Build the flow</span>
+        <p class="q">You want an alert only for the <code>front_door</code> camera. Where do you add the test?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>In the debug node</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>In a new switch node on <code>payload.after.camera</code>, before the change nodes</span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>In the MQTT topic, as <code>frigate/front_door/reviews</code></span></button>
+        </div>
+        <div class="why"><p>A switch node filters messages. The camera name is in the payload, not in the topic: Frigate sends all review items on <code>frigate/reviews</code>. A debug node only shows messages and does not filter them.</p></div>
+      </div>
+    </section>
+
+    <!-- ============ CHECKLIST ============ -->
+    <section class="chapter" id="checklist" data-short="Checklist">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>What you can do now</h2>
+      <ul class="checklist">
+        <li><label><input type="checkbox"><span>I can explain nodes, wires, messages, and Deploy.</span></label></li>
+        <li><label><input type="checkbox"><span>I can find a field in <code>msg.payload</code> with a debug node.</span></label></li>
+        <li><label><input type="checkbox"><span>I can name the four message types on <code>frigate/reviews</code>.</span></label></li>
+        <li><label><input type="checkbox"><span>I can import the alert flow and connect it to my MQTT broker.</span></label></li>
+        <li><label><input type="checkbox"><span>I can add a switch node that filters by camera or zone.</span></label></li>
+      </ul>
+    </section>
+
+    <!-- ============ GO FURTHER ============ -->
+    <section class="chapter" id="go-further" data-short="Go further">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Go further</h2>
+      <div class="explore">
+        <div class="card"><span class="label">Deeper</span><h3>Send real notifications</h3><p>Replace the debug nodes with a Home Assistant, ntfy, or Telegram node, and add the review thumbnail.</p></div>
+        <div class="card"><span class="label">Wider</span><h3>Control Frigate</h3><p>Use an <code>mqtt out</code> node on <code>frigate/profile/set</code> to switch to the away profile when you leave home.</p></div>
+        <div class="card"><span class="label">Hands-on</span><h3>Stop repeated alerts</h3><p>Use a delay node in rate-limit mode, or store review IDs, so one visit gives one alert.</p></div>
+      </div>
+      <h4>Videos</h4>
+      <ol>
+        <li data-ste="skip"><a href="https://www.youtube.com/@Node-RED">Node-RED official channel: short "Essentials" videos (under 1 hour in total)</a></li>
+        <li data-ste="skip"><a href="https://www.youtube.com/watch?v=X0Ztnar01Zs">Home Assistant, Back To Basics 7: Node-RED</a></li>
+        <li data-ste="skip"><a href="https://www.youtube.com/watch?v=o-vNCObJ4dM">Node-RED Basics with Home Assistant, Part 1</a></li>
+        <li data-ste="skip"><a href="https://www.youtube.com/watch?v=d1m8ySGlRh8">Node-RED Basics with Home Assistant, Part 2</a></li>
+        <li data-ste="skip"><a href="https://www.youtube.com/watch?v=KXcwUdDqXXo">Beginners Guide to Node-RED in Home Assistant</a></li>
+        <li data-ste="skip"><a href="https://www.youtube.com/watch?v=jRy25wXwdds">Node-RED + Home Assistant Master Class 1</a></li>
+      </ol>
+      <h4>Sources</h4>
+      <ol>
+        <li data-ste="skip"><a href="https://nodered.org/docs/user-guide/concepts">Node-RED: Concepts</a></li>
+        <li data-ste="skip"><a href="https://nodered.org/docs/user-guide/messages">Node-RED: Working with messages</a></li>
+        <li data-ste="skip"><a href="https://nodered.org/docs/tutorials/first-flow">Node-RED: Create your first flow</a></li>
+        <li data-ste="skip"><a href="https://docs.frigate.video/integrations/mqtt">Frigate: MQTT topics</a></li>
+        <li data-ste="skip"><a href="https://discourse.nodered.org/t/how-to-use-external-nvr-frigate-blueiris-with-node-red/94212">Node-RED forum: Frigate with Node-RED</a></li>
+        <li data-ste="skip"><a href="https://community.home-assistant.io/t/node-red-frigate-google-ai-image-recognition-and-notifications/731822">Home Assistant forum: Node-RED, Frigate and notifications</a></li>
+      </ol>
+    </section>
+
+    <!-- ============ GLOSSARY ============ -->
+    <section class="chapter" id="glossary" data-short="Glossary">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Glossary</h2>
+      <p>This page uses these technical nouns. Each name has one meaning on this page.</p>
+      <dl class="glossary">
+        <dt>change node</dt><dd>A node that sets, changes, or deletes a part of the message.</dd>
+        <dt>debug node</dt><dd>A node that shows the messages that it gets in the Debug sidebar.</dd>
+        <dt>deploy</dt><dd>The action that starts the flows as they are in the editor.</dd>
+        <dt>flow</dt><dd>A set of nodes and wires that does one automation.</dd>
+        <dt>JSONata</dt><dd>A short expression language that reads and joins fields of a message.</dd>
+        <dt>message</dt><dd>The object, with the name <code>msg</code>, that moves from node to node.</dd>
+        <dt>MQTT</dt><dd>A small protocol that sends messages on named topics through a broker.</dd>
+        <dt>Node-RED</dt><dd>A browser-based tool that builds automations from nodes and wires.</dd>
+        <dt>node</dt><dd>A box in a flow that does one job with each message.</dd>
+        <dt>review item</dt><dd>A Frigate record that collects all objects of one activity on one camera.</dd>
+        <dt>switch node</dt><dd>A node that sends a message to an output only if the message matches a rule.</dd>
+        <dt>wire</dt><dd>A line that connects the output of one node to the input of the next node.</dd>
+      </dl>
+    </section>
+
+    <footer class="page-foot">
+      <span>Node-RED · Rev 1 · 2 December 2026</span>
+      <a href="../../">All lessons →</a>
+    </footer>
+  </main>
+  </div>
+</div>
+
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  fetch("frigate-alerts-flow.json").then((r) => r.text()).then((t) => {
+    document.getElementById("flowjson").textContent = t;
+  }).catch(() => {
+    document.getElementById("flowjson").textContent = "Open frigate-alerts-flow.json next to this page.";
+  });
+
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.getElementById("w1-svg");
+  const state = { type: "genai", sev: "alert", t: 2 };
+  const N = {
+    in:   { x: 20,  y: 105, w: 140, l: "mqtt in", s: "frigate/reviews" },
+    typ:  { x: 200, y: 105, w: 140, l: "switch", s: "message type?" },
+    sev:  { x: 390, y: 45,  w: 150, l: "switch", s: "severity alert?" },
+    thr:  { x: 390, y: 165, w: 150, l: "switch", s: "threat ≥ 1?" },
+    ca:   { x: 580, y: 45,  w: 100, l: "change", s: "alert text" },
+    cg:   { x: 580, y: 165, w: 100, l: "change", s: "GenAI text" },
+    da:   { x: 710, y: 45,  w: 95,  l: "debug", s: "notify" },
+    dg:   { x: 710, y: 165, w: 95,  l: "debug", s: "notify" },
+  };
+  const W = [["in", "typ"], ["typ", "sev"], ["typ", "thr"], ["sev", "ca"], ["thr", "cg"], ["ca", "da"], ["cg", "dg"]];
+  const mk = (t, a, txt) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); if (txt !== undefined) e.textContent = txt; return e; };
+
+  function route() {
+    const on = new Set(["in", "typ"]);
+    let out = "No output: the message stopped at the switch \"message type?\".";
+    if (state.type === "new") {
+      on.add("sev");
+      if (state.sev === "alert") { ["ca", "da"].forEach((k) => on.add(k)); out = "Alert on front_door: person"; }
+      else out = "No output: severity is detection.";
+    } else if (state.type === "genai") {
+      on.add("thr");
+      if (state.t >= 1) { ["cg", "dg"].forEach((k) => on.add(k)); out = "Threat " + state.t + " on front_door: Person tries the side gate at night"; }
+      else out = "No output: threat level 0 is normal.";
+    }
+    return { on, out };
+  }
+
+  function draw() {
+    const { on, out } = route();
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    W.forEach(([a, b]) => {
+      const A = N[a], B = N[b];
+      const x1 = A.x + A.w, y1 = A.y + 25, x2 = B.x, y2 = B.y + 25, mx = (x1 + x2) / 2;
+      svg.appendChild(mk("path", { d: `M${x1} ${y1} C${mx} ${y1} ${mx} ${y2} ${x2} ${y2}`, class: "wire" + (on.has(a) && on.has(b) ? " on" : "") }));
+    });
+    for (const k in N) {
+      const n = N[k];
+      svg.appendChild(mk("rect", { x: n.x, y: n.y, width: n.w, height: 50, rx: 10, class: "node" + (on.has(k) ? " on" : "") }));
+      svg.appendChild(mk("text", { x: n.x + n.w / 2, y: n.y + 22, "text-anchor": "middle", class: "lbl" }, n.l));
+      svg.appendChild(mk("text", { x: n.x + n.w / 2, y: n.y + 40, "text-anchor": "middle", class: "sm" }, n.s));
+    }
+    svg.appendChild(mk("text", { x: 20, y: 250, class: "sm" }, "Orange path: the nodes that the message reached."));
+    document.getElementById("w1-out").textContent = "Debug output: " + out;
+    document.querySelectorAll(".seg").forEach((g) => g.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(state[g.dataset.k] === b.dataset.v))));
+    const t = document.getElementById("w1-t"); t.nextElementSibling.textContent = state.t;
+  }
+  document.querySelectorAll(".seg").forEach((g) => g.addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return; state[g.dataset.k] = b.dataset.v; draw();
+  }));
+  document.getElementById("w1-t").addEventListener("input", (e) => { state.t = +e.target.value; draw(); });
+  draw();
+});
+</script>
+</body>
+</html>
