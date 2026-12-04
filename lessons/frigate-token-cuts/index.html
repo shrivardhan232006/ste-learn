@@ -1,0 +1,711 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token cuts · STE Study Manual</title>
+<meta name="description" content="Why the Frigate chat loop wastes 50k to 100k input tokens, and the ranked fixes: deduplication, masking, prefix caching, tool categories, and an optional local router.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M7 9 L25 6 L27 24 L5 26 Z' fill='%23fbeae3' stroke='%23d97757' stroke-width='2.5' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="../../assets/manual.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" defer></script>
+<script src="../../assets/manual.js" defer></script>
+<style>
+  svg .lbl { font: 600 15px var(--sans); fill: var(--ink); }
+  svg .sm { font: 500 12.5px var(--sans); fill: var(--muted); }
+  svg .code { font: 500 12.5px var(--mono); fill: var(--ink); }
+  svg .code-a { font: 600 12.5px var(--mono); fill: var(--accent-ink); }
+  svg .box { fill: var(--panel); stroke: var(--line-2); stroke-width: 2; }
+  svg .box-a { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2; }
+  svg .box-b { fill: var(--blue-soft); stroke: var(--blue); stroke-width: 2; }
+  svg .wire { stroke: var(--muted); stroke-width: 2; fill: none; }
+  svg .wire-a { stroke: var(--accent); stroke-width: 2.5; fill: none; }
+  svg .dash { stroke-dasharray: 6 5; }
+  main p code, main li code, main td code { overflow-wrap: anywhere; }
+  .toggles { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+  .toggles .btn { background: transparent; color: var(--ink); border: 1.5px solid var(--line-2); }
+  .toggles .btn[aria-pressed="true"] { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .legend-row { display:flex; flex-wrap:wrap; gap:14px; font-size:14px; color:var(--muted); margin:10px 22px 0; }
+  .legend-row i { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:6px; vertical-align:-1px; }
+</style>
+</head>
+<body>
+<div class="scrim"></div>
+
+<header class="topbar">
+  <a class="brand" href="../../">
+    <svg viewBox="0 0 42 42" aria-hidden="true">
+      <rect x="6" y="8" width="30" height="7" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2.2"/>
+      <rect x="6" y="18" width="30" height="7" rx="3" fill="var(--bg)" stroke="var(--accent)" stroke-width="2.2" stroke-dasharray="4 3"/>
+      <rect x="6" y="28" width="16" height="7" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2.2"/>
+    </svg>
+    <span class="brand-title">Token cuts</span>
+  </a>
+  <button class="icon-btn" data-action="menu" aria-label="Open contents">Contents</button>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" aria-label="Contents">
+    <a class="brand" href="../../" title="All lessons">
+      <svg viewBox="0 0 42 42" aria-hidden="true">
+        <rect x="6" y="8" width="30" height="7" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2.2"/>
+        <rect x="6" y="18" width="30" height="7" rx="3" fill="var(--bg)" stroke="var(--accent)" stroke-width="2.2" stroke-dasharray="4 3"/>
+        <rect x="6" y="28" width="16" height="7" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2.2"/>
+      </svg>
+      <div>
+        <div class="brand-title">Token cuts</div>
+        <div class="brand-sub">Study manual · Rev 1</div>
+      </div>
+    </a>
+
+    <nav><ol class="toc"></ol></nav>
+
+    <div class="progress-card" aria-live="polite">
+      <div class="row"><span>Learning checklist</span><span class="count">0 / 0</span></div>
+      <div class="bar"><i></i></div>
+    </div>
+
+    <div class="side-tools">
+      <button class="icon-btn" data-action="theme" type="button">Theme</button>
+      <button class="icon-btn" data-action="reset" type="button">Reset</button>
+      <a class="icon-btn" href="../../" style="text-decoration:none">All lessons</a>
+    </div>
+
+    <p class="side-note">Written in ASD-STE100 Simplified Technical English. Source: a research report on the Frigate chat code, with vendor documentation and arXiv papers, 4 December 2026.</p>
+  </aside>
+
+  <div class="content">
+  <main>
+
+    <p class="eyebrow">Study manual · ASD-STE100 style · DEC 2026</p>
+    <h1>How to stop Frigate chat from paying twice</h1>
+    <p class="lede">The Frigate chat sends the same tokens to the model again and again. This manual shows where the 50k to 100k wasted input tokens come from. It then explains five fixes in the order of their value. At the end, you can choose the first change to make in the Frigate code.</p>
+
+    <ul class="chips">
+      <li class="chip">Level: <b>Intermediate</b></li>
+      <li class="chip">Time: <b>30 min</b></li>
+      <li class="chip">Goal: <b>Rank the token fixes for Frigate chat</b></li>
+    </ul>
+
+    <div class="key-idea">
+      <span class="label">The one idea</span>
+      <p class="big">The waste is a problem of loop control and context hygiene, not of model size, so fix the loop before you add a second model.</p>
+    </div>
+
+    <!-- ================= SUMMARY ================= -->
+    <section class="chapter" id="summary" data-short="Summary">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Summary</h2>
+      <p>The Frigate <dfn data-term="agent loop">agent loop</dfn> sends the full conversation and all <dfn data-term="tool schema">tool schemas</dfn> to the model on each <dfn data-term="iteration">iteration</dfn>. It does not find identical <dfn data-term="tool call">tool calls</dfn>, it does not remove old <dfn data-term="tool result">tool results</dfn>, and it does not force a final answer. Five repeated <code>get_recap</code> calls cost approximately 87k input tokens. Most of that waste goes away with server-side changes and the one chat model that Frigate supports today.</p>
+      <ul>
+        <li><dfn data-term="deduplication">Deduplication</dfn> and a <dfn data-term="loop guard">loop guard</dfn> make sure that the same call runs only one time. This is the first fix.</li>
+        <li><dfn data-term="observation masking">Observation masking</dfn> replaces old tool results with a short note. A controlled study shows approximately 50% lower cost.</li>
+        <li><dfn data-term="prefix caching">Prefix caching</dfn> makes repeated tokens cheap. It does not make the context smaller.</li>
+        <li>Tool <dfn data-term="category">categories</dfn> keep the schema block small when Frigate has 30 to 40 tools.</li>
+        <li>A local <dfn data-term="router">router</dfn> model comes last. It needs a second model, and Frigate config does not support that today.</li>
+      </ul>
+    </section>
+
+    <!-- ================= WHERE THE WASTE COMES FROM ================= -->
+    <section class="chapter" id="waste" data-short="Where the waste is">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Each iteration pays again for all earlier iterations</h2>
+      <p>The cost of the loop grows faster than the number of iterations. The chat server keeps no state. Thus, each model call contains the <dfn data-term="prefix">prefix</dfn>, all earlier tool calls, and all earlier tool results.</p>
+
+      <figure class="numbered">
+        <div class="frame pad">
+          <svg viewBox="0 0 820 400" role="img" aria-labelledby="f1t">
+            <title id="f1t">Five model calls. Each call holds the prefix plus all earlier results, so the bars grow like stairs.</title>
+            <text x="20" y="26" class="sm">INPUT OF EACH MODEL CALL (ONE QUESTION, MAX 5 ITERATIONS)</text>
+            <g id="stairs"></g>
+            <text x="20" y="384" class="sm">Prefix = system prompt + 12 tool schemas ≈ 3.4k tokens. Each get_recap result ≈ 7k tokens.</text>
+          </svg>
+        </div>
+        <figcaption>The input of each model call. Call k contains the prefix plus k − 1 earlier results. The sum of the five calls is approximately 87k tokens.</figcaption>
+      </figure>
+      <div class="legend-row"><span><i style="background:var(--muted);opacity:.55"></i>Prefix</span><span><i style="background:var(--accent)"></i>Repeated get_recap result</span></div>
+
+      <p>Use this formula for a loop of <code>N</code> calls. <code>P</code> is the prefix size and <code>R</code> is the size of one result.</p>
+      <p><code>Total = N·P + (0 + 1 + … + (N−1))·R</code></p>
+      <p>With <code>N = 5</code>, <code>P = 3.4k</code> and <code>R = 7k</code>, the total is 5 × 3.4k + 10 × 7k = 87k tokens. The report gets these sizes from the code. They are estimates, not measured values.</p>
+
+      <h3>Four causes in the code</h3>
+      <ol>
+        <li><code>_execute_pending_tools</code> in <code>frigate/api/chat.py</code> runs each requested call. It does not find an earlier identical call. Each call also gets a new random ID.</li>
+        <li>The only limit is <code>max_tool_iterations</code>, with a default of 5. The limit starts again at each user message.</li>
+        <li><code>tool_choice</code> is always <code>"auto"</code>. At the limit, the <dfn data-term="streaming path">streaming path</dfn> stops with no final answer.</li>
+        <li>The system prompt tells the model to "Call get_categorized_object_names first". Another tool text says "Call this before get_recap". These texts cause repeats.</li>
+      </ol>
+
+      <div class="callout note">
+        <span class="tag">Note</span>
+        <div><p>On Ollama, the default context window is 4096 tokens. The fixed prefix is approximately 3.4k tokens. Thus, Ollama cuts earlier history, and a small local model can forget a call and send it again.</p></div>
+      </div>
+
+      <div class="check" data-answer="c">
+        <span class="label">Check-in · Where the waste is</span>
+        <p class="q">The prefix stays at 3.4k tokens and each result is 7k tokens. The loop limit changes from 5 to 3 calls. What is the new total input?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>3 × 3.4k + 2 × 7k = 24.2k tokens</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>3 × 3.4k = 10.2k tokens</span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>3 × 3.4k + (0 + 1 + 2) × 7k = 31.2k tokens</span></button>
+        </div>
+        <div class="why"><p>Call 1 holds no result, call 2 holds one, and call 3 holds two. Thus, the total is 10.2k + 21k = 31.2k. Answer A counts each result only one time. Answer B forgets the results.</p></div>
+      </div>
+    </section>
+
+    <!-- ================= EXPLORE ================= -->
+    <section class="chapter" id="explore" data-short="Explore the loop">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Explore the loop cost</h2>
+      <p>Use this model to see what each fix changes. Move the controls. Then turn on the fixes one at a time and compare the readouts.</p>
+
+      <div class="widget" id="w1">
+        <div class="stage"><svg viewBox="0 0 800 300" id="w1-svg" role="img" aria-label="Bar chart of the input of each model call"></svg></div>
+        <div class="controls">
+          <div class="control"><label for="w1-n">Model calls (limit)</label><input id="w1-n" type="range" min="1" max="5" step="1" value="5"><output for="w1-n">5</output></div>
+          <div class="control"><label for="w1-p">Prefix (tokens)</label><input id="w1-p" type="range" min="2000" max="10000" step="200" value="3400"><output for="w1-p">3400</output></div>
+          <div class="control"><label for="w1-r">One result (tokens)</label><input id="w1-r" type="range" min="1000" max="10000" step="500" value="7000"><output for="w1-r">7000</output></div>
+          <div class="toggles">
+            <button class="btn" type="button" data-fix="dedup" aria-pressed="false">Deduplication + loop guard</button>
+            <button class="btn" type="button" data-fix="mask" aria-pressed="false">Observation masking</button>
+            <button class="btn" type="button" data-fix="cache" aria-pressed="false">Prefix caching (0.1×)</button>
+          </div>
+        </div>
+        <ul class="chips" style="margin:14px 22px 18px">
+          <li class="chip">Input tokens: <b id="w1-in">0</b></li>
+          <li class="chip">Billed equivalent: <b id="w1-bill">0</b></li>
+          <li class="chip">Change from no fix: <b id="w1-save">0%</b></li>
+        </ul>
+      </div>
+      <div class="legend-row"><span><i style="background:var(--muted);opacity:.55"></i>Prefix</span><span><i style="background:var(--accent)"></i>Full result</span><span><i style="background:var(--blue)"></i>Short note</span><span><i style="background:transparent;border:2px dashed var(--ink)"></i>Cached part</span></div>
+      <p class="credit" style="margin-bottom:28px">Calculated values, not measured values. The model assumes that the model repeats the same call on each iteration. A short note is 60 tokens. The billed equivalent ignores the higher price of a cache write.</p>
+
+      <p>Find these three results:</p>
+      <ul>
+        <li>Deduplication alone cuts the default case from approximately 87k to approximately 24k tokens. That is a cut of approximately 72%, in the 70% to 85% range of the report.</li>
+        <li>Observation masking alone keeps each call near <code>P + R</code>. The cost grows in a line, not like stairs.</li>
+        <li>Prefix caching changes the billed equivalent but not the input tokens. With masking on, less of the history stays identical, so caching saves less.</li>
+      </ul>
+
+      <div class="check" data-answer="a">
+        <span class="label">Check-in · Explore the loop</span>
+        <p class="q">You turn on only prefix caching. Which readout stays the same?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>Input tokens</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>Billed equivalent</span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>None of them</span></button>
+        </div>
+        <div class="why"><p>A cache lowers the price of repeated tokens. The model still reads every token, so the context window and the local prefill time do not change. Answer B is wrong because the billed equivalent falls.</p></div>
+      </div>
+    </section>
+
+    <!-- ================= DEDUP ================= -->
+    <section class="chapter" id="dedup" data-short="Deduplication">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Stop identical calls before they run</h2>
+      <p>Deduplication removes the largest part of the reported waste, and it needs no config change. The key of each call is the tool name plus the arguments in a fixed JSON form. If a key comes again, the server sends a short <dfn data-term="stub">stub</dfn> and does not run the tool.</p>
+
+      <figure class="numbered">
+        <div class="frame pad">
+          <svg viewBox="0 0 820 330" role="img" aria-labelledby="f2t">
+            <title id="f2t">A new tool call goes to a key check. A new key runs the tool. A known key returns a stub and adds one to a repeat count. Two repeats force a final answer.</title>
+            <defs>
+              <marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--accent)"/></marker>
+              <marker id="ar2m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--muted)"/></marker>
+            </defs>
+            <rect x="20" y="120" width="160" height="80" rx="12" class="box"/>
+            <text x="100" y="152" text-anchor="middle" class="lbl">Model asks for</text>
+            <text x="100" y="176" text-anchor="middle" class="code">get_recap(...)</text>
+            <path d="M180 160 H246" class="wire-a" marker-end="url(#ar2)"/>
+            <rect x="250" y="110" width="200" height="100" rx="12" class="box-a"/>
+            <text x="350" y="142" text-anchor="middle" class="lbl">Key check</text>
+            <text x="350" y="166" text-anchor="middle" class="code">(name, canonical</text>
+            <text x="350" y="184" text-anchor="middle" class="code">JSON of args)</text>
+            <path d="M450 140 C500 140 500 70 536 64" class="wire" marker-end="url(#ar2m)"/>
+            <text x="548" y="120" class="sm">new key</text>
+            <rect x="540" y="30" width="250" height="70" rx="12" class="box"/>
+            <text x="665" y="60" text-anchor="middle" class="lbl">Run the tool</text>
+            <text x="665" y="82" text-anchor="middle" class="sm">store key → call ID</text>
+            <path d="M450 180 C500 180 500 236 536 240" class="wire-a" marker-end="url(#ar2)"/>
+            <text x="548" y="192" class="sm">known key</text>
+            <rect x="540" y="200" width="250" height="80" rx="12" class="box-b"/>
+            <text x="665" y="230" text-anchor="middle" class="lbl">Send a stub</text>
+            <text x="665" y="252" text-anchor="middle" class="code">"Identical to call 3a9f1c2"</text>
+            <text x="665" y="270" text-anchor="middle" class="sm">repeat count + 1</text>
+            <path d="M665 280 V300 H350 V214" class="wire dash" marker-end="url(#ar2m)"/>
+            <text x="360" y="316" class="sm">2 repeats or last iteration → call with tool_choice = "none"</text>
+          </svg>
+        </div>
+        <figcaption>The key check in <code>_execute_pending_tools</code>. A known key gets a stub. After a second repeat, the server forces the model to answer.</figcaption>
+      </figure>
+
+      <p>CrewAI and LangGraph use the same key. CrewAI stores results under <code>tool:&lt;name&gt;|input:&lt;input&gt;</code>. LangGraph has a <code>CachePolicy</code> for each node. But a cache alone does not stop the model. The model can ask for the same call again. Thus, Frigate also needs the repeat count and the forced answer.</p>
+
+      <h3>Phase 1 procedure</h3>
+      <div class="callout caution">
+        <span class="tag">Caution</span>
+        <div><p>Do not use a semantic cache of full answers for this chat. Camera data changes, so a question like "what is the status?" can get an old answer.</p></div>
+      </div>
+      <ol class="steps">
+        <li>In <code>_execute_pending_tools</code>, read the replayed chain.</li>
+        <li>Make a map from each key to its earlier <code>tool_call_id</code>.</li>
+        <li>If a new call has a known key, send a stub and do not run the tool.</li>
+        <li>After the second repeat, call the provider with <code>tool_choice="none"</code>.</li>
+        <li>On the last allowed iteration, also use <code>tool_choice="none"</code>.</li>
+        <li>Give the streaming path a final assistant message at the limit.</li>
+        <li>Remove "Call get_categorized_object_names first" from the system prompt. Put the label list in the static prompt.</li>
+        <li>Remove "Call this before get_recap" from <code>get_profile_status</code>.</li>
+        <li>If semantic search is off, do not send <code>find_similar_objects</code>.</li>
+        <li>Serialize results with compact separators and rows in columns.</li>
+        <li>On Ollama, set <code>num_ctx</code> above the fixed prefix.</li>
+      </ol>
+
+      <div class="callout note">
+        <span class="tag">Note</span>
+        <div><p>Before Phase 1, do Phase 0. Show the cached-token counts of each provider in the stats event. Count identical keys in each request. These numbers become the baseline that proves each later fix.</p></div>
+      </div>
+
+      <div class="check" data-answer="b">
+        <span class="label">Check-in · Deduplication</span>
+        <p class="q">Frigate adds a result cache with the CrewAI key, but no repeat count and no forced answer. What is the most likely problem that stays?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>The tool runs again on each repeat</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>The model keeps asking, and the loop goes to its limit with no answer</span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>The cache gives wrong answers for live camera data</span></button>
+        </div>
+        <div class="why"><p>With the cache, the tool runs only one time. But the model can ask again until the limit, and today the streaming path then stops with no answer. Answer C is the risk of a semantic answer cache, not of an exact key cache in one request.</p></div>
+      </div>
+    </section>
+
+    <!-- ================= MASKING AND CACHING ================= -->
+    <section class="chapter" id="mask-cache" data-short="Masking and caching">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Masking cuts tokens, caching cuts the price</h2>
+      <p>Observation masking and prefix caching work on different halves of the bill. Masking removes tokens that carry no new information. Caching makes the tokens that must stay cheaper. Frigate needs both.</p>
+
+      <div class="fig-grid">
+        <figure>
+          <div class="frame warm"><svg viewBox="0 0 480 270" role="img" aria-label="Context before and after masking">
+            <text x="20" y="28" class="sm">BEFORE</text>
+            <rect x="20" y="40" width="90" height="34" rx="6" class="box"/><text x="65" y="62" text-anchor="middle" class="sm">prefix</text>
+            <rect x="114" y="40" width="110" height="34" rx="6" class="box-a"/><text x="169" y="62" text-anchor="middle" class="code">result 1</text>
+            <rect x="228" y="40" width="110" height="34" rx="6" class="box-a"/><text x="283" y="62" text-anchor="middle" class="code">result 2</text>
+            <rect x="342" y="40" width="110" height="34" rx="6" class="box-a"/><text x="397" y="62" text-anchor="middle" class="code">result 3</text>
+            <text x="20" y="140" class="sm">AFTER</text>
+            <rect x="20" y="152" width="90" height="34" rx="6" class="box"/><text x="65" y="174" text-anchor="middle" class="sm">prefix</text>
+            <rect x="114" y="152" width="44" height="34" rx="6" class="box-b"/><text x="136" y="174" text-anchor="middle" class="code">id</text>
+            <rect x="162" y="152" width="44" height="34" rx="6" class="box-b"/><text x="184" y="174" text-anchor="middle" class="code">id</text>
+            <rect x="210" y="152" width="110" height="34" rx="6" class="box-a"/><text x="265" y="174" text-anchor="middle" class="code">result 3</text>
+            <text x="20" y="230" class="sm">Old results become placeholders that keep the</text>
+            <text x="20" y="248" class="sm">event IDs and the call signature.</text>
+          </svg></div>
+          <div class="sub"><span class="l">A</span> Observation masking</div>
+          <figcaption>Old results become short placeholders. The model can get the data again from the event IDs.</figcaption>
+        </figure>
+        <figure>
+          <div class="frame warm"><svg viewBox="0 0 480 270" role="img" aria-label="Two calls with the same prefix share a cached part">
+            <text x="20" y="28" class="sm">CALL k − 1</text>
+            <rect x="20" y="40" width="300" height="34" rx="6" class="box"/><text x="170" y="62" text-anchor="middle" class="sm">prefix + history</text>
+            <text x="20" y="120" class="sm">CALL k</text>
+            <rect x="20" y="132" width="300" height="34" rx="6" class="box" stroke-dasharray="6 4" stroke="var(--ink)"/><text x="170" y="154" text-anchor="middle" class="sm">same bytes → cache read 0.1×</text>
+            <rect x="324" y="132" width="130" height="34" rx="6" class="box-a"/><text x="389" y="154" text-anchor="middle" class="code">new part 1×</text>
+            <text x="20" y="214" class="sm">One changed byte early in the prompt, for example a</text>
+            <text x="20" y="232" class="sm">timestamp, makes the whole rest a cache miss.</text>
+          </svg></div>
+          <div class="sub"><span class="l">B</span> Prefix caching</div>
+          <figcaption>The identical start of a request costs 0.1× or less. Any early change stops the cache match.</figcaption>
+        </figure>
+      </div>
+
+      <h3>What the evidence says</h3>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Technique</th><th>Example</th><th>Reported effect</th><th>Fit for Frigate</th></tr></thead>
+        <tbody>
+          <tr><td>Exact result cache and loop guard</td><td>CrewAI, LangGraph</td><td>No second run of an identical call</td><td>Direct fix for the reported waste</td></tr>
+          <tr><td>Observation masking</td><td>JetBrains and TU Munich study, Anthropic <code>clear_tool_uses</code></td><td>51% to 57% lower cost. 84% fewer tokens over 100 turns.</td><td>High. Mask in batches.</td></tr>
+          <tr><td>Prefix caching</td><td>Anthropic, OpenAI, Gemini, llama.cpp, vLLM</td><td>Cache reads at 0.1× or less</td><td>High. Move the timestamp first.</td></tr>
+          <tr><td>Semantic answer cache</td><td>GPTCache, LiteLLM</td><td>10% to 20% hit rate on open chat</td><td>Low. Risk of old answers.</td></tr>
+          <tr><td>Prompt compression</td><td>LLMLingua-2</td><td>2× to 5× on prose</td><td>Only for free-text descriptions</td></tr>
+        </tbody>
+      </table></div>
+
+      <p>Frigate already freezes the system prompt in a conversation. But the second line of that prompt holds the current date and time. Thus, each new conversation has a cache miss after line one. No provider plugin asks for caching or reports cached tokens today.</p>
+
+      <h3>Phase 2 procedure</h3>
+      <div class="callout caution">
+        <span class="tag">Caution</span>
+        <div><p>Do not mask on each call. Each edit to earlier history causes a new cache write at 1.25× or more. Mask only when the tool output passes a threshold.</p></div>
+      </div>
+      <ol class="steps">
+        <li>Move the date and time from line 2 of the system prompt to the newest user message.</li>
+        <li>For Gemini, send the system prompt as <code>system_instruction</code>.</li>
+        <li>For OpenAI, send a <code>prompt_cache_key</code> for each conversation.</li>
+        <li>For llama.cpp, keep each session on the same slot.</li>
+        <li>When the tool output passes the threshold, replace old results and old images with placeholders.</li>
+        <li>Keep the event IDs and the call signature in each placeholder.</li>
+        <li>In VLM watch mode, send 2 to 3 frames and a short text log of earlier observations.</li>
+      </ol>
+
+      <div class="callout note">
+        <span class="tag">Note</span>
+        <div><p>VLM watch mode keeps up to 11 images in each call because <code>_MAX_HISTORY = 10</code>. The window also moves on each iteration, so it breaks the cached prefix. Fewer frames cut the image tokens of each watch call by approximately 70%.</p></div>
+      </div>
+
+      <div class="check" data-answer="c">
+        <span class="label">Check-in · Masking and caching</span>
+        <p class="q">A developer masks all old results on every iteration. Cost does not fall as much as expected. What is the most likely cause?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>Masking does not remove tokens</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>The placeholders are larger than the results</span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>Each mask edit changes the history, so every call pays a new cache write</span></button>
+        </div>
+        <div class="why"><p>An edit to earlier history breaks the prefix match. The provider then writes the cache again at 1.25× or more. Masking in large, rare batches keeps most calls as cache reads.</p></div>
+      </div>
+    </section>
+
+    <!-- ================= TOOL CATEGORIES ================= -->
+    <section class="chapter" id="categories" data-short="Tool categories">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Group 30 to 40 tools in categories</h2>
+      <p>A full set of 30 to 40 tools makes the schema block approximately 6k to 8k tokens. A small core of tools stays loaded. The other tools go in categories that one meta-tool, <code>expand_category</code>, loads when the model needs them.</p>
+
+      <figure class="numbered">
+        <div class="frame pad">
+          <svg viewBox="0 0 820 340" role="img" aria-labelledby="f3t">
+            <title id="f3t">The core tools are always loaded. The expand_category tool loads one category, and its schemas go at the end of the conversation.</title>
+            <defs><marker id="ar3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--accent)"/></marker></defs>
+            <text x="20" y="26" class="sm">CACHED PREFIX (STAYS THE SAME)</text>
+            <rect x="20" y="38" width="380" height="150" rx="14" class="box-a"/>
+            <text x="40" y="66" class="lbl">Core tools (3 to 5)</text>
+            <text x="40" y="92" class="code">search_objects</text>
+            <text x="40" y="112" class="code">get_live_context</text>
+            <text x="40" y="132" class="code">get_recap</text>
+            <text x="40" y="152" class="code-a">expand_category(name)</text>
+            <text x="40" y="174" class="sm">system prompt without a timestamp</text>
+            <text x="440" y="26" class="sm">CATEGORY GROUPS (LOADED ON REQUEST)</text>
+            <rect x="440" y="38" width="170" height="64" rx="12" class="box"/><text x="525" y="66" text-anchor="middle" class="code">live_*</text><text x="525" y="86" text-anchor="middle" class="sm">cameras now</text>
+            <rect x="630" y="38" width="170" height="64" rx="12" class="box"/><text x="715" y="66" text-anchor="middle" class="code">workflow_*</text><text x="715" y="86" text-anchor="middle" class="sm">automated triggers</text>
+            <rect x="440" y="120" width="170" height="64" rx="12" class="box"/><text x="525" y="148" text-anchor="middle" class="code">analytics_*</text><text x="525" y="168" text-anchor="middle" class="sm">dashboard queries</text>
+            <rect x="630" y="120" width="170" height="64" rx="12" class="box"/><text x="715" y="148" text-anchor="middle" class="code">admin_*</text><text x="715" y="168" text-anchor="middle" class="sm">settings</text>
+            <text x="20" y="232" class="sm">CONVERSATION</text>
+            <rect x="20" y="244" width="500" height="44" rx="10" class="box"/><text x="270" y="271" text-anchor="middle" class="sm">earlier turns</text>
+            <rect x="524" y="244" width="276" height="44" rx="10" class="box-b"/><text x="662" y="271" text-anchor="middle" class="code">+ analytics_* schemas</text>
+            <path d="M525 184 C525 220 600 220 640 240" class="wire-a" marker-end="url(#ar3)"/>
+            <text x="20" y="320" class="sm">New schemas go at the end, so the cached prefix does not change.</text>
+          </svg>
+        </div>
+        <figcaption>A core that is always loaded, plus categories with clear name prefixes. The model loads one category, and its schemas go after the conversation.</figcaption>
+      </figure>
+
+      <p><dfn data-term="embedding search">Embedding search</dfn> over tool texts does not work well at this size. RAG-MCP reached only 43% selection accuracy on a large test. Thus, use fixed categories that the model picks by name, as langgraph-bigtool and Home Assistant do.</p>
+
+      <figure class="numbered">
+        <div class="frame"><div class="chart-box"><canvas id="c1" aria-label="Schema tokens for each call against the number of tools"></canvas></div></div>
+        <figcaption>Schema tokens for each call. Calculated values: 200 tokens for each tool, a core of 5 tools, a meta-tool of 150 tokens, and one loaded category of 8 tools.</figcaption>
+      </figure>
+      <p>The chart shows an important trade. A stable, cached schema block at 0.1× costs less than a small block that is not cached. Thus, do not change the tool set on each turn. The category step must add a maximum of one round trip for each conversation.</p>
+
+      <h3>Composite tools</h3>
+      <p>A <dfn data-term="composite tool">composite tool</dfn> does the aggregation in Python and sends a small table to the model. One example is "person detections for each camera after 22:00, with total dwell time". It replaces a <code>search_objects</code> call with 25 rows of JSON plus the arithmetic of the model. LLMCompiler and Anthropic <dfn data-term="programmatic tool calling">programmatic tool calling</dfn> get their savings from the same idea: the aggregation occurs outside the model.</p>
+      <ul>
+        <li>Write analytics dashboard queries as composite tools.</li>
+        <li>Write each workflow trigger as one structured-output call with a JSON schema, not as a loop.</li>
+        <li>Send workflow triggers through the write-approval flow that exists in <code>chat.py</code>.</li>
+      </ul>
+
+      <div class="check" data-answer="a">
+        <span class="label">Check-in · Tool categories</span>
+        <p class="q">Where must the schemas of a loaded category go?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>At the end of the conversation</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>In the tool block at the start, in place of unused tools</span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>In the system prompt</span></button>
+        </div>
+        <div class="why"><p>A change at the start of the request breaks the cached prefix for all later tokens. At the end, the new schemas add tokens but keep the cache. Answers B and C both change the prefix.</p></div>
+      </div>
+    </section>
+
+    <!-- ================= ROUTER ================= -->
+    <section class="chapter" id="router" data-short="Local router">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>A small local model can pick a category, not run the agent</h2>
+      <p>A 0.5B to 2B model can do one simple job: pick a category or send one structured call. It cannot run a loop over 30 to 40 tools. Multi-turn tool use is the hard limit.</p>
+
+      <figure class="numbered">
+        <div class="frame"><div class="chart-box"><canvas id="c2" aria-label="BFCL multi-turn scores of small models"></canvas></div></div>
+        <figcaption>BFCL multi-turn scores of small models. Data from arXiv 2511.22138. The same models score 72% to 80% on single calls.</figcaption>
+      </figure>
+
+      <div class="table-wrap"><table>
+        <thead><tr><th>Router</th><th>Model</th><th>Reported result</th></tr></thead>
+        <tbody>
+          <tr><td>Arch-Router</td><td>Qwen2.5-1.5B, fine-tuned</td><td>93.2% route accuracy in approximately 51 ms. The base model gets 20.7%.</td></tr>
+          <tr><td>NVIDIA LLM Router v2</td><td>Qwen 1.7B intent classifier</td><td>No training. No savings numbers.</td></tr>
+          <tr><td>RouteLLM</td><td>Learned router</td><td>85% lower cost on MT Bench, but 45% on MMLU and 35% on GSM8K.</td></tr>
+        </tbody>
+      </table></div>
+
+      <p>Every router number depends on the mix of questions. A 2026 study of 21 routers found that the best 15 routers are within 0.23 points of each other. All of them are 10 to 30 points below the best possible choice.</p>
+
+      <div class="callout caution">
+        <span class="tag">Caution</span>
+        <div><p>Do not write router code before a GitHub discussion with the Frigate maintainers. A router needs a new <code>router</code> role in <code>GenAIRoleEnum</code> and a <code>router_client</code>. That changes the config contract, which supports one chat model today.</p></div>
+      </div>
+
+      <p>If you add a router in Phase 4, use a structural check for <dfn data-term="escalation">escalation</dfn>. Did the small model send a valid call with a known camera, a known label, and a time range that parses? If not, send the question to the cloud model. Keep escalation at or below approximately 25%.</p>
+
+      <div class="check" data-answer="b">
+        <span class="label">Check-in · Local router</span>
+        <p class="q">Which job fits a local 1.7B model in Frigate?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>Run the full chat agent with all 35 tools</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>Pick the tool category, and send everything else to the cloud model</span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>Compress the event IDs and timestamps in tool results</span></button>
+        </div>
+        <div class="why"><p>Small models score 1% to 17% on multi-turn tool use, but a tuned 1.5B router picks routes with 93% accuracy. Answer C is wrong because token removal corrupts IDs and timestamps.</p></div>
+      </div>
+    </section>
+
+    <!-- ================= PLAN ================= -->
+    <section class="chapter" id="plan" data-short="Ranked plan">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>The ranked plan</h2>
+      <p>Use one cloud chat model behind fixed server-side guards. Only the last step needs a second model. The savings are estimates from the code and the studies, not Frigate measurements.</p>
+
+      <div class="table-wrap"><table>
+        <thead><tr><th>Rank</th><th>Step</th><th>Expected savings</th><th>Second model?</th></tr></thead>
+        <tbody>
+          <tr><td>0</td><td>Measure cached tokens and identical calls</td><td>None directly. It gives the baseline.</td><td>No</td></tr>
+          <tr><td>1</td><td>Deduplication, loop guard, forced final answer</td><td>Approximately 70% to 85% on affected turns</td><td>No</td></tr>
+          <tr><td>2</td><td>Remove prompt texts that cause repeats</td><td>100 to 500 tokens for each call that does not occur</td><td>No</td></tr>
+          <tr><td>3</td><td>Compact results and lower limits</td><td>Approximately 30% to 60% of result tokens</td><td>No</td></tr>
+          <tr><td>4</td><td>Observation masking in batches</td><td>Approximately 50% on long conversations</td><td>No</td></tr>
+          <tr><td>5</td><td>Stable prefix and provider cache settings</td><td>Approximately 90% off the cached prefix in the cloud</td><td>No</td></tr>
+          <tr><td>6</td><td>Categories with a core and <code>expand_category</code></td><td>Approximately 60% to 75% of schema tokens</td><td>No</td></tr>
+          <tr><td>7</td><td>Composite analytics tools and one-call workflow triggers</td><td>Fewer iterations for each analytics question</td><td>No</td></tr>
+          <tr><td>8</td><td>Local 0.5B to 2B router</td><td>No cloud tokens for questions that the router answers</td><td><b>Yes</b></td></tr>
+        </tbody>
+      </table></div>
+
+      <div class="callout note">
+        <span class="tag">Note</span>
+        <div><p>The open risk is measurement. No study tests these techniques on a small local model plus a cloud model in a tool chat. Phase 0 decides if Phase 4 is ever worth its cost.</p></div>
+      </div>
+
+      <div class="check" data-answer="c">
+        <span class="label">Check-in · Ranked plan</span>
+        <p class="q">Why does the plan start with Phase 0, which saves no tokens?</p>
+        <div class="opts">
+          <button class="opt" type="button" data-k="a"><span class="k">A</span><span>Because the providers need the stats event to turn on caching</span></button>
+          <button class="opt" type="button" data-k="b"><span class="k">B</span><span>Because Phase 0 is the easiest change</span></button>
+          <button class="opt" type="button" data-k="c"><span class="k">C</span><span>Because the 50k to 100k figure is an estimate, and each later fix needs a measured baseline</span></button>
+        </div>
+        <div class="why"><p>Frigate has no count of identical calls and no cached-token readout today. Without them, you cannot prove that a fix works or decide if a router is worth a second model.</p></div>
+      </div>
+    </section>
+
+    <!-- ================= CHECKLIST ================= -->
+    <section class="chapter" id="checklist" data-short="Checklist">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>What you can do now</h2>
+      <ul class="checklist">
+        <li><label><input type="checkbox"><span>I can calculate the input tokens of a loop from the prefix, the result size, and the number of calls.</span></label></li>
+        <li><label><input type="checkbox"><span>I can name the four causes of repeated calls in the Frigate code.</span></label></li>
+        <li><label><input type="checkbox"><span>I can explain why deduplication needs a repeat count and a forced answer.</span></label></li>
+        <li><label><input type="checkbox"><span>I can say why masking must occur in batches when caching is on.</span></label></li>
+        <li><label><input type="checkbox"><span>I can design a core and categories for 30 to 40 tools that keep the prefix stable.</span></label></li>
+        <li><label><input type="checkbox"><span>I can say which job a local 0.5B to 2B model can do, and what config change it needs.</span></label></li>
+      </ul>
+    </section>
+
+    <!-- ================= GO FURTHER ================= -->
+    <section class="chapter" id="go-further" data-short="Go further">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Go further</h2>
+      <div class="explore">
+        <div class="card"><span class="label">Deeper</span><h3>Build the Phase 1 key check</h3><p>Write the key map and the stub in <code>_execute_pending_tools</code>. Then add a unit test that sends five identical <code>get_recap</code> calls.</p></div>
+        <div class="card"><span class="label">Wider</span><h3>Context engineering</h3><p>Read the Manus and Anthropic notes on <dfn data-term="context editing">context editing</dfn>. Compare "mask, do not remove" with full summaries of old turns.</p></div>
+        <div class="card"><span class="label">Hands-on</span><h3>Design the 35-tool catalog</h3><p>Write the list of core tools and categories for the analytics and workflow tools. Count the schema tokens of each group.</p></div>
+      </div>
+      <h4>Sources</h4>
+      <ol>
+        <li data-ste="skip">Research report: "Cutting Frigate chat input tokens", project files, 3 December 2026</li>
+        <li data-ste="skip"><a href="https://arxiv.org/html/2508.21433v3">The Complexity Trap (observation masking), arXiv 2508.21433</a></li>
+        <li data-ste="skip"><a href="https://platform.claude.com/docs/en/build-with-claude/context-editing">Anthropic: Context editing</a></li>
+        <li data-ste="skip"><a href="https://platform.claude.com/docs/en/build-with-claude/prompt-caching">Anthropic: Prompt caching</a></li>
+        <li data-ste="skip"><a href="https://developers.openai.com/api/docs/guides/prompt-caching.md">OpenAI: Prompt caching</a></li>
+        <li data-ste="skip"><a href="https://ai.google.dev/gemini-api/docs/generate-content/caching.md.txt">Gemini: Context caching</a></li>
+        <li data-ste="skip"><a href="https://manus.im/blog/Context-Engineering-for-AI-Agents-Lessons-from-Building-Manus">Manus: Context engineering for AI agents</a></li>
+        <li data-ste="skip"><a href="https://www.anthropic.com/engineering/advanced-tool-use">Anthropic: Advanced tool use</a></li>
+        <li data-ste="skip"><a href="https://developers.openai.com/api/docs/guides/tools-tool-search.md">OpenAI: Tool search</a></li>
+        <li data-ste="skip"><a href="https://github.com/langchain-ai/langgraph-bigtool">langgraph-bigtool</a></li>
+        <li data-ste="skip"><a href="https://contributors.home-assistant.io/core/internals/llm-api/">Home Assistant: LLM API</a></li>
+        <li data-ste="skip"><a href="https://arxiv.org/abs/2505.03275">RAG-MCP, arXiv 2505.03275</a></li>
+        <li data-ste="skip"><a href="https://arxiv.org/abs/2312.04511">LLMCompiler, arXiv 2312.04511</a></li>
+        <li data-ste="skip"><a href="https://lmsys.org/blog/2024-07-01-routellm/">LMSYS: RouteLLM</a></li>
+        <li data-ste="skip"><a href="https://arxiv.org/html/2506.16655v1">Arch-Router, arXiv 2506.16655</a></li>
+        <li data-ste="skip"><a href="https://arxiv.org/pdf/2511.22138">Small-model BFCL results, arXiv 2511.22138</a></li>
+        <li data-ste="skip"><a href="https://arxiv.org/pdf/2606.07587">Router evaluation, arXiv 2606.07587</a></li>
+      </ol>
+    </section>
+
+    <!-- ================= GLOSSARY ================= -->
+    <section class="chapter" id="glossary" data-short="Glossary">
+      <div class="chapter-head"><span class="num"></span></div>
+      <h2>Glossary</h2>
+      <p>This page uses these technical nouns. Each name has one meaning on this page.</p>
+      <dl class="glossary">
+        <dt>agent loop</dt><dd>The server code that calls the model, runs the tools that the model asks for, and calls the model again.</dd>
+        <dt>category</dt><dd>A named group of tools with the same name prefix, for example <code>analytics_</code>.</dd>
+        <dt>composite tool</dt><dd>A tool that does the aggregation on the server and sends only a small result to the model.</dd>
+        <dt>context editing</dt><dd>An Anthropic API feature that removes old tool results from the request on the server.</dd>
+        <dt>deduplication</dt><dd>The step that finds a tool call identical to an earlier call and does not run it again.</dd>
+        <dt>embedding search</dt><dd>A search that compares number vectors of texts to find the most similar text.</dd>
+        <dt>escalation</dt><dd>The step that sends a question from the local model to the cloud model.</dd>
+        <dt>iteration</dt><dd>One model call in the agent loop.</dd>
+        <dt>loop guard</dt><dd>A rule that counts repeats and makes the model give a final answer.</dd>
+        <dt>observation masking</dt><dd>The replacement of old tool results with a short placeholder that keeps the IDs.</dd>
+        <dt>prefix</dt><dd>The start of a request that stays the same between calls, for example the system prompt and tool schemas.</dd>
+        <dt>prefix caching</dt><dd>A provider feature that bills an identical prefix at a lower price.</dd>
+        <dt>programmatic tool calling</dt><dd>An Anthropic feature in which the model writes code that calls tools and combines their results outside the model.</dd>
+        <dt>router</dt><dd>A small model that chooses a category or a model for each question.</dd>
+        <dt>streaming path</dt><dd>The Frigate code path that sends the answer to the browser in small parts while the model writes it.</dd>
+        <dt>stub</dt><dd>A short text that the server sends in place of a repeated tool result.</dd>
+        <dt>tool call</dt><dd>A request from the model to run one tool with given arguments.</dd>
+        <dt>tool result</dt><dd>The data that a tool sends back to the model.</dd>
+        <dt>tool schema</dt><dd>The JSON text that tells the model the name, purpose, and arguments of a tool.</dd>
+      </dl>
+    </section>
+
+    <footer class="page-foot">
+      <span>Token cuts · Rev 1 · 4 December 2026</span>
+      <a href="../../">All lessons →</a>
+    </footer>
+  </main>
+  </div>
+</div>
+
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  const NS = "http://www.w3.org/2000/svg";
+  const mk = (tag, a, t) => { const n = document.createElementNS(NS, tag); for (const k in a) n.setAttribute(k, a[k]); if (t !== undefined) n.textContent = t; return n; };
+  const fmt = (v) => Math.round(v).toLocaleString("en-US");
+  const STUB = 60, READ = 0.1;
+
+  // Input of each call. Returns [{prefix, full, stubs, cached}]
+  function calls(N, P, R, fx) {
+    const out = [];
+    const n = fx.dedup ? Math.min(N, 3) : N;
+    for (let k = 1; k <= n; k++) {
+      let full, stubs;
+      if (fx.dedup) { full = k > 1 ? R : 0; stubs = k > 2 ? STUB : 0; }
+      else if (fx.mask) { full = k > 1 ? R : 0; stubs = Math.max(0, k - 2) * STUB; }
+      else { full = (k - 1) * R; stubs = 0; }
+      out.push({ prefix: P, full, stubs });
+    }
+    out.forEach((c, i) => {
+      const total = c.prefix + c.full + c.stubs;
+      if (!fx.cache || i === 0) { c.cached = 0; }
+      else if (fx.mask && !fx.dedup) { c.cached = P; }
+      else { const p = out[i - 1]; c.cached = p.prefix + p.full + p.stubs; }
+      c.cached = Math.min(c.cached, total);
+    });
+    return out;
+  }
+  const sum = (rows) => rows.reduce((a, c) => a + c.prefix + c.full + c.stubs, 0);
+  const billed = (rows) => rows.reduce((a, c) => a + (c.prefix + c.full + c.stubs - c.cached) + c.cached * READ, 0);
+
+  function bars(svg, rows, x0, y0, W, H, maxY, opts) {
+    const slot = W / 5, bw = Math.min(70, slot * 0.55);
+    for (let g = 0; g <= maxY; g += maxY / 4) {
+      const y = y0 + H - (g / maxY) * H;
+      svg.appendChild(mk("line", { x1: x0, x2: x0 + W, y1: y, y2: y, stroke: "var(--line)", "stroke-width": 1 }));
+      svg.appendChild(mk("text", { x: x0 - 8, y: y + 4, "text-anchor": "end", class: "mono", "font-size": 12, fill: "var(--muted)" }, fmt(g / 1000) + "k"));
+    }
+    for (let i = 0; i < 5; i++) {
+      const cx = x0 + slot * i + slot / 2;
+      svg.appendChild(mk("text", { x: cx, y: y0 + H + 22, "text-anchor": "middle", "font-size": 13, fill: "var(--muted)" }, "call " + (i + 1)));
+      const c = rows[i];
+      if (!c) { svg.appendChild(mk("text", { x: cx, y: y0 + H - 8, "text-anchor": "middle", "font-size": 12, fill: "var(--muted)" }, "—")); continue; }
+      let y = y0 + H;
+      const seg = (v, fill, op) => { if (v <= 0) return; const h = (v / maxY) * H; y -= h; svg.appendChild(mk("rect", { x: cx - bw / 2, y, width: bw, height: h, fill, opacity: op || 1, rx: 2 })); };
+      seg(c.prefix, "var(--muted)", 0.55); seg(c.full, "var(--accent)"); seg(c.stubs, "var(--blue)");
+      const tot = c.prefix + c.full + c.stubs;
+      if (opts && c.cached > 0) {
+        const h = (c.cached / maxY) * H;
+        svg.appendChild(mk("rect", { x: cx - bw / 2 - 4, y: y0 + H - h, width: bw + 8, height: h, fill: "none", stroke: "var(--ink)", "stroke-width": 2, "stroke-dasharray": "5 4", rx: 3 }));
+      }
+      svg.appendChild(mk("text", { x: cx, y: y - 6, "text-anchor": "middle", class: "mono", "font-size": 12, fill: "var(--ink)" }, (tot / 1000).toFixed(1) + "k"));
+    }
+  }
+
+  // ---------- Figure 1: the stairs ----------
+  const st = document.getElementById("stairs");
+  bars(st, calls(5, 3400, 7000, {}), 70, 50, 720, 280, 32000, false);
+
+  // ---------- widget ----------
+  const svg = document.getElementById("w1-svg");
+  const ctl = { n: document.getElementById("w1-n"), p: document.getElementById("w1-p"), r: document.getElementById("w1-r") };
+  const fx = { dedup: false, mask: false, cache: false };
+  function draw() {
+    const N = +ctl.n.value, P = +ctl.p.value, R = +ctl.r.value;
+    Object.values(ctl).forEach((c) => (c.nextElementSibling.textContent = c.value));
+    const rows = calls(N, P, R, fx), base = sum(calls(N, P, R, {}));
+    const inT = sum(rows), bill = billed(rows);
+    document.getElementById("w1-in").textContent = fmt(inT);
+    document.getElementById("w1-bill").textContent = fmt(bill);
+    const ch = Math.round((1 - bill / base) * 100);
+    document.getElementById("w1-save").textContent = ch > 0 ? "−" + ch + "%" : "0%";
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    const peak = Math.max(...calls(N, P, R, {}).map((c) => c.prefix + c.full + c.stubs));
+    const maxY = Math.max(8000, Math.ceil(peak / 8000) * 8000);
+    bars(svg, rows, 64, 24, 720, 230, maxY, true);
+  }
+  Object.values(ctl).forEach((c) => c.addEventListener("input", draw));
+  document.querySelectorAll("[data-fix]").forEach((b) => b.addEventListener("click", () => {
+    fx[b.dataset.fix] = !fx[b.dataset.fix];
+    b.setAttribute("aria-pressed", String(fx[b.dataset.fix]));
+    draw();
+  }));
+  draw();
+
+  // ---------- chart 1: schema tokens ----------
+  const tools = [10, 15, 20, 25, 30, 35, 40];
+  Manual.chart("c1", (c) => ({
+    type: "line",
+    data: {
+      labels: tools.map((t) => t + " tools"),
+      datasets: [
+        { label: "All tools loaded", data: tools.map((t) => t * 200), borderColor: c.muted, backgroundColor: c.muted, tension: 0, pointRadius: 3 },
+        { label: "Core + 1 category, no cache", data: tools.map(() => 5 * 200 + 150 + 8 * 200), borderColor: c.accent, backgroundColor: c.accent, tension: 0, pointRadius: 3 },
+        { label: "All tools loaded, cached at 0.1×", data: tools.map((t) => t * 200 * 0.1), borderColor: c.blue, backgroundColor: c.blue, tension: 0, pointRadius: 3 },
+      ],
+    },
+    options: {
+      plugins: { legend: { labels: { color: c.ink } } },
+      scales: {
+        x: { grid: { color: c.line }, ticks: { color: c.muted } },
+        y: { beginAtZero: true, title: { display: true, text: "Schema token equivalents per call", color: c.muted }, grid: { color: c.line }, ticks: { color: c.muted } },
+      },
+    },
+  }));
+
+  // ---------- chart 2: BFCL multi-turn ----------
+  Manual.chart("c2", (c) => ({
+    type: "bar",
+    data: {
+      labels: ["Qwen3-1.7B", "xLAM-2-1B", "Qwen3-0.6B"],
+      datasets: [{ label: "BFCL multi-turn score (%)", data: [16.9, 8.4, 1.4], backgroundColor: [c.accent, c.accent, c.accent], borderRadius: 6 }],
+    },
+    options: {
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { grid: { display: false }, ticks: { color: c.ink } },
+        y: { beginAtZero: true, max: 100, title: { display: true, text: "Multi-turn score (%)", color: c.muted }, grid: { color: c.line }, ticks: { color: c.muted } },
+      },
+    },
+  }));
+});
+</script>
+</body>
+</html>
